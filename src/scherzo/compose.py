@@ -76,8 +76,8 @@ def compose(
     *,
     seed: int,
     bars: int | None = None,
-    proposals: int = 6,
-    rounds: int = 3,
+    proposals: int = 4,
+    rounds: int = 30,
 ) -> Piece:
     """Grow a piece from a seed theme; identical seeds give identical pieces.
 

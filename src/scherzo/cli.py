@@ -27,6 +27,8 @@ def generate(
     seed: int | None = None,
     out: Path | None = None,
     bars: int | None = None,
+    proposals: int = 4,
+    rounds: int = 30,
 ) -> None:
     """Compose from a seed theme and render to WAV and MP3.
 
@@ -40,11 +42,15 @@ def generate(
         Output stem; defaults to "data/renders/scherzo-TIMESTAMP-seedN".
     bars:
         Total length target; the form still emerges from sectional appetites.
+    proposals:
+        Hill-climb proposals per round; small values chain better.
+    rounds:
+        Hill-climb rounds; many small rounds beat few flat shots.
     """
     drawn = seed if seed is not None else random.randrange(2**31)
     print("composing…", file=sys.stderr)
     theme = load_seed_theme(seed_theme)
-    piece = compose(theme, seed=drawn, bars=bars)
+    piece = compose(theme, seed=drawn, bars=bars, proposals=proposals, rounds=rounds)
     stem = (
         out
         if out is not None

@@ -72,3 +72,36 @@ def test_generate_shows_render_progress_on_stderr(
     assert match is not None
     assert f"{match.group(1)}/{match.group(1)}" in captured.err
     assert "100%" in captured.err
+
+
+def test_generate_budget_flags_pass_through(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sampler = _stub_sampler()
+    monkeypatch.setattr(
+        cli.NumpySampler, "load", classmethod(lambda cls, *args, **kwargs: sampler)
+    )
+    captured: dict[str, object] = {}
+    real_compose = cli.compose
+
+    def fake_compose(theme, *, seed, bars=None, proposals=4, rounds=30):  # type: ignore[no-untyped-def]
+        captured.update(
+            {"seed": seed, "bars": bars, "proposals": proposals, "rounds": rounds}
+        )
+        return real_compose(
+            theme, seed=seed, bars=bars, proposals=proposals, rounds=rounds
+        )
+
+    monkeypatch.setattr(cli, "compose", fake_compose)
+    cli.generate(
+        seed_theme=FIXTURE,
+        seed=5,
+        out=tmp_path / "piece",
+        bars=8,
+        proposals=2,
+        rounds=1,
+    )
+    assert captured["proposals"] == 2
+    assert captured["rounds"] == 1
+    assert captured["bars"] == 8
+    assert (tmp_path / "piece.wav").is_file()
