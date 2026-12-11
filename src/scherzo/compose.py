@@ -717,6 +717,182 @@ def _head_fragment(melody: list[NoteEvent], beats_per_bar: int) -> list[NoteEven
     return [note for note in melody if note.onset_beats < 2 * beats_per_bar]
 
 
+def _extract_motto(melody: list[NoteEvent], beats_per_bar: int) -> list[NoteEvent]:
+    """Short 2-5-note motto (rhythmic + intervallic shape) from the head."""
+    head = _head_fragment(melody, beats_per_bar)
+    source = head if len(head) >= 2 else melody[:5]
+    motto = source[:4]
+    if len(motto) < 2:
+        motto = (source + source)[:2]
+    base = motto[0].onset_beats
+    return [replace(note, onset_beats=note.onset_beats - base) for note in motto[:5]]
+
+
+def _pitch_to_degree(pitch: int, tonic: int, scale: tuple[int, ...]) -> int:
+    """Nearest scale degree of a pitch relative to the tonic."""
+    best, best_distance = 0, None
+    for degree in range(-14, 35):
+        candidate = tonic + scale[degree % 7] + 12 * (degree // 7)
+        distance = abs(pitch - candidate)
+        if best_distance is None or distance < best_distance:
+            best, best_distance = degree, distance
+            if distance == 0:
+                break
+    return best
+
+
+def _degree_to_pitch(degree: int, tonic: int, scale: tuple[int, ...]) -> int:
+    return tonic + scale[degree % 7] + 12 * (degree // 7)
+
+
+def _diatonic_transpose(
+    pitch: int, steps: int, tonic: int, scale: tuple[int, ...]
+) -> int:
+    return _degree_to_pitch(_pitch_to_degree(pitch, tonic, scale) + steps, tonic, scale)
+
+
+def _diatonic_neighbor(
+    pitch: int, tonic: int, scale: tuple[int, ...], direction: int = 1
+) -> int:
+    step = 1 if direction >= 0 else -1
+    return _diatonic_transpose(pitch, step, tonic, scale)
+
+
+def _transpose_motto(
+    motto: list[NoteEvent], steps: int, tonic: int, scale: tuple[int, ...]
+) -> list[NoteEvent]:
+    return [
+        replace(note, pitch=_diatonic_transpose(note.pitch, steps, tonic, scale))
+        for note in motto
+    ]
+
+
+def _invert_motto(
+    motto: list[NoteEvent], tonic: int, scale: tuple[int, ...]
+) -> list[NoteEvent]:
+    """Diatonic inversion around the first note's degree."""
+    if not motto:
+        return []
+    first_degree = _pitch_to_degree(motto[0].pitch, tonic, scale)
+    inverted: list[NoteEvent] = []
+    for note in motto:
+        degree = _pitch_to_degree(note.pitch, tonic, scale)
+        mirrored = 2 * first_degree - degree
+        inverted.append(replace(note, pitch=_degree_to_pitch(mirrored, tonic, scale)))
+    return inverted
+
+
+def _retrograde_motto(motto: list[NoteEvent]) -> list[NoteEvent]:
+    """Pitch retrograde: reversed pitch order over the original rhythm."""
+    pitches = [note.pitch for note in reversed(motto)]
+    return [
+        replace(note, pitch=pitch) for note, pitch in zip(motto, pitches, strict=True)
+    ]
+
+
+def _fragment_motto(motto: list[NoteEvent], length: int) -> list[NoteEvent]:
+    return list(motto[: max(1, length)])
+
+
+def _recombine_motto(fragments: list[list[NoteEvent]]) -> list[NoteEvent]:
+    """Concatenate fragments end to end (fragmentation/recombination)."""
+    combined: list[NoteEvent] = []
+    cursor = 0.0
+    for fragment in fragments:
+        for note in fragment:
+            combined.append(replace(note, onset_beats=note.onset_beats + cursor))
+        if fragment:
+            span = max(note.onset_beats + note.duration_beats for note in fragment)
+            cursor += span
+    return combined
+
+
+def _augment_motto(motto: list[NoteEvent], factor: float) -> list[NoteEvent]:
+    return [
+        replace(
+            note,
+            onset_beats=note.onset_beats * factor,
+            duration_beats=max(0.1, note.duration_beats * factor),
+        )
+        for note in motto
+    ]
+
+
+def _diatonic_ornament(
+    host: NoteEvent, tonic: int, scale: tuple[int, ...], rng: np.random.Generator
+) -> list[NoteEvent]:
+    """Neighbor/mordent/trill stealing 0.25 beats from the host; stays in-key."""
+    if host.duration_beats < 0.35:
+        return [host]
+    steal = 0.25
+    host_short = replace(host, duration_beats=host.duration_beats - steal)
+    start = host.onset_beats + host.duration_beats - steal
+    direction = 1 if rng.random() < 0.5 else -1
+    neighbor = _diatonic_neighbor(host.pitch, tonic, scale, direction)
+    choice = rng.random()
+    if choice < 0.4:
+        return [
+            host_short,
+            NoteEvent(
+                pitch=neighbor,
+                onset_beats=start,
+                duration_beats=steal,
+                velocity=max(20, host.velocity - 10),
+                sustain=host.sustain,
+                una_corda=host.una_corda,
+            ),
+        ]
+    if choice < 0.7:
+        half = steal / 2.0
+        return [
+            host_short,
+            NoteEvent(
+                pitch=neighbor,
+                onset_beats=start,
+                duration_beats=half,
+                velocity=max(20, host.velocity - 10),
+                sustain=host.sustain,
+                una_corda=host.una_corda,
+            ),
+            NoteEvent(
+                pitch=host.pitch,
+                onset_beats=start + half,
+                duration_beats=half,
+                velocity=max(20, host.velocity - 12),
+                sustain=host.sustain,
+                una_corda=host.una_corda,
+            ),
+        ]
+    third = steal / 3.0
+    return [
+        host_short,
+        NoteEvent(
+            pitch=neighbor,
+            onset_beats=start,
+            duration_beats=third,
+            velocity=max(20, host.velocity - 10),
+            sustain=host.sustain,
+            una_corda=host.una_corda,
+        ),
+        NoteEvent(
+            pitch=host.pitch,
+            onset_beats=start + third,
+            duration_beats=third,
+            velocity=max(20, host.velocity - 12),
+            sustain=host.sustain,
+            una_corda=host.una_corda,
+        ),
+        NoteEvent(
+            pitch=neighbor,
+            onset_beats=start + 2 * third,
+            duration_beats=third,
+            velocity=max(20, host.velocity - 14),
+            sustain=host.sustain,
+            una_corda=host.una_corda,
+        ),
+    ]
+
+
 def _return_statements(return_bars: int) -> int:
     """How many verse statements the reprise appetite earns."""
     return max(1, return_bars // 8)
@@ -925,32 +1101,19 @@ def _render_recall(
             pitch = note.pitch + (
                 12 if repeat == 1 and params.base_velocity < 66 else 0
             )
-            events.append(
-                replace(
-                    note,
-                    pitch=pitch,
-                    onset_beats=repeat * statement + note.onset_beats,
-                    velocity=_melody_velocity(
-                        params.base_velocity, position, rng, lift
-                    ),
-                    sustain=True,
-                    una_corda=params.base_velocity < 60,
-                )
+            host = replace(
+                note,
+                pitch=pitch,
+                onset_beats=repeat * statement + note.onset_beats,
+                velocity=_melody_velocity(params.base_velocity, position, rng, lift),
+                sustain=True,
+                una_corda=params.base_velocity < 60,
             )
             tail = repeat == 1 and i == len(melody) - 1
             if not tail and rng.random() < params.ornament_density:
-                events.append(
-                    NoteEvent(
-                        pitch=pitch + 2,
-                        onset_beats=repeat * statement
-                        + note.onset_beats
-                        + note.duration_beats,
-                        duration_beats=0.25,
-                        velocity=max(20, params.base_velocity - 15),
-                        sustain=True,
-                        una_corda=params.base_velocity < 60,
-                    )
-                )
+                events.extend(_diatonic_ornament(host, params.tonic, scale, rng))
+            else:
+                events.append(host)
     return sorted(events, key=lambda e: (e.onset_beats, e.pitch))
 
 
@@ -962,8 +1125,8 @@ def _render_doodle(
     rng: np.random.Generator,
     beats_per_bar: int,
 ) -> list[NoteEvent]:
-    """Doodle: a seed fragment rhythmically and intervallically varied, sequenced upward."""
-    fragment = _head_fragment(melody, beats_per_bar)
+    """Doodle: motto developed with inversion/retrograde and diatonic neighbors."""
+    motto = _extract_motto(melody, beats_per_bar)
     events = _render_left_hand(
         scale,
         params.tonic,
@@ -976,12 +1139,31 @@ def _render_doodle(
     )
     steps = (0, 1) if params.mode == "major" else (0, 2)
     for seq, step in enumerate(steps):
-        shift = scale[step % 7] - scale[0] + 12 * (step // 7)
-        for note in fragment:
-            onset = seq * 2 * beats_per_bar + note.onset_beats * (
-                0.5 if seq == 1 else 1.0
+        if seq == 0:
+            transformed = _transpose_motto(motto, step, params.tonic, scale)
+            time_scale = 1.0
+        elif params.mode == "major":
+            transformed = _augment_motto(
+                _transpose_motto(
+                    _invert_motto(motto, params.tonic, scale),
+                    step,
+                    params.tonic,
+                    scale,
+                ),
+                0.5,
             )
-            varied = note.pitch + shift + (1 if rng.random() < 0.2 else 0)
+            time_scale = 1.0
+        else:
+            transformed = _augment_motto(
+                _transpose_motto(_retrograde_motto(motto), step, params.tonic, scale),
+                0.5,
+            )
+            time_scale = 1.0
+        for note in transformed:
+            onset = seq * 2 * beats_per_bar + note.onset_beats * time_scale
+            varied = note.pitch
+            if rng.random() < 0.2:
+                varied = _diatonic_neighbor(varied, params.tonic, scale, 1)
             if rng.random() < 0.15:
                 onset += 0.5
             events.append(
@@ -1058,7 +1240,7 @@ def _render_develop(
     rng: np.random.Generator,
     beats_per_bar: int,
 ) -> list[NoteEvent]:
-    """Develop: seed fragments sequenced by step with passing figuration."""
+    """Develop: motto fragments sequenced with inversion, retrograde, and recombination."""
     events = _render_left_hand(
         scale,
         params.tonic,
@@ -1069,37 +1251,61 @@ def _render_develop(
         rng,
         beats_per_bar=beats_per_bar,
     )
-    fragment = _head_fragment(melody, beats_per_bar)
+    motto = _extract_motto(melody, beats_per_bar)
     cursor = 0.0
     seq_step = 0
+    slot = 0
     while cursor < params.develop_bars * beats_per_bar - beats_per_bar:
-        shift = scale[seq_step % 7] - scale[0] + 12 * (seq_step // 7)
-        for note in fragment:
+        if slot % 5 == 0:
+            transformed = _transpose_motto(motto, seq_step, params.tonic, scale)
+        elif slot % 5 == 1:
+            transformed = _transpose_motto(
+                _invert_motto(motto, params.tonic, scale),
+                seq_step,
+                params.tonic,
+                scale,
+            )
+        elif slot % 5 == 2:
+            transformed = _transpose_motto(
+                _retrograde_motto(motto), seq_step, params.tonic, scale
+            )
+        elif slot % 5 == 3:
+            head = _fragment_motto(motto, 2)
+            tail = _transpose_motto(
+                _fragment_motto(list(reversed(motto)), 2),
+                1,
+                params.tonic,
+                scale,
+            )
+            transformed = _transpose_motto(
+                _recombine_motto([head, tail]), seq_step, params.tonic, scale
+            )
+        else:
+            transformed = _transpose_motto(
+                _augment_motto(motto, 2.0 if slot % 2 == 0 else 0.5),
+                seq_step,
+                params.tonic,
+                scale,
+            )
+        for note in transformed:
             onset = cursor + note.onset_beats
-            events.append(
-                NoteEvent(
-                    pitch=note.pitch + shift,
-                    onset_beats=onset,
-                    duration_beats=note.duration_beats,
-                    velocity=_melody_velocity(
-                        params.base_velocity, onset / 64.0, rng, 3
-                    ),
-                    sustain=True,
-                    una_corda=False,
-                )
+            if onset >= params.develop_bars * beats_per_bar:
+                break
+            host = NoteEvent(
+                pitch=note.pitch,
+                onset_beats=onset,
+                duration_beats=note.duration_beats,
+                velocity=_melody_velocity(params.base_velocity, onset / 64.0, rng, 3),
+                sustain=True,
+                una_corda=False,
             )
             if rng.random() < params.ornament_density + 0.15:
-                events.append(
-                    NoteEvent(
-                        pitch=note.pitch + shift - 1,
-                        onset_beats=onset + note.duration_beats,
-                        duration_beats=0.25,
-                        velocity=max(20, params.base_velocity - 10),
-                        sustain=True,
-                    )
-                )
+                events.extend(_diatonic_ornament(host, params.tonic, scale, rng))
+            else:
+                events.append(host)
         cursor += 2 * beats_per_bar
         seq_step += 1 if params.mode == "major" else 2
+        slot += 1
     return sorted(events, key=lambda e: (e.onset_beats, e.pitch))
 
 
