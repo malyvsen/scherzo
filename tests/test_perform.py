@@ -61,8 +61,8 @@ def test_timing_offsets_are_smooth() -> None:
         played.onset_beats - plain.onset_beats for played, plain in zip(timed, line)
     ]
     diffs = [abs(b - a) for a, b in itertools.pairwise(deltas)]
-    # Correlated wander plus intentional asynchrony stays under a tenth of a beat.
-    assert max(diffs) < 0.10
+    # Correlated wander plus intentional asynchrony stays well under a twentieth.
+    assert max(diffs) < 0.05
 
 
 def test_melody_leads_bass_on_shared_onsets() -> None:
@@ -73,8 +73,8 @@ def test_melody_leads_bass_on_shared_onsets() -> None:
     by_pitch = {event.pitch: event.onset_beats for event in timed}
     assert by_pitch[72] < by_pitch[36]
     lead_ms = (by_pitch[36] - by_pitch[72]) * 60000.0 / tempo_map.bpm_at(10.0)
-    # Smooth wander shares the onset, so the gap is the 10-30ms lead.
-    assert 10.0 <= lead_ms <= 30.0
+    # Smooth wander shares the onset, so the gap is the 5-12ms lead.
+    assert 5.0 <= lead_ms <= 12.0
 
 
 def test_loud_chord_spreads_25_to_40ms() -> None:
@@ -88,7 +88,7 @@ def test_loud_chord_spreads_25_to_40ms() -> None:
     )
     onsets = sorted(event.onset_beats for event in timed)
     spread_ms = (onsets[-1] - onsets[0]) * 60000.0 / tempo_map.bpm_at(10.0)
-    assert 25.0 <= spread_ms <= 40.0
+    assert 8.0 <= spread_ms <= 15.0
     # Highest earliest.
     assert timed[0].pitch == 67 or min(timed, key=lambda e: e.onset_beats).pitch == 67
 

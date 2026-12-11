@@ -21,9 +21,9 @@ from scherzo.score import (
 )
 
 _MELODY_SPLIT = 60
-_LEAD_MS_LO, _LEAD_MS_HI = 10.0, 30.0
-_SPREAD_MS_LO, _SPREAD_MS_HI = 25.0, 40.0
-_SMOOTH_MS_STD = 8.0
+_LEAD_MS_LO, _LEAD_MS_HI = 5.0, 12.0
+_SPREAD_MS_LO, _SPREAD_MS_HI = 8.0, 15.0
+_SMOOTH_MS_STD = 3.5
 
 
 def build_tempo_map(
@@ -37,23 +37,40 @@ def build_tempo_map(
     total_beats = round(sum(bars for _, bars in form) * beats_per_bar)
     if total_beats <= 0:
         return TempoMap.constant(base_bpm)
-    ease_by_phrase = [float(rng.uniform(0.05, 0.15)) for _ in spans]
+    ease_by_phrase = [float(rng.uniform(0.03, 0.05)) for _ in spans]
     raw = rng.normal(0.0, 1.0, total_beats + 1)
     smooth = _smooth_series(raw)
+    # Per-beat ease and contrast envelopes, boxcar-smoothed so phrase
+    # boundaries crossfade over a few beats instead of stepping ~10%.
+    ease_per_beat = np.array(
+        [
+            ease_by_phrase[span_index(spans, float(beat))]
+            for beat in range(total_beats + 1)
+        ],
+        dtype=np.float64,
+    )
+    ease_envelope = _smooth_envelope(ease_per_beat)
+    contrast_per_beat = np.array(
+        [
+            1.025 if spans[span_index(spans, float(beat))][2] == "contrast" else 1.0
+            for beat in range(total_beats + 1)
+        ],
+        dtype=np.float64,
+    )
+    contrast_envelope = _smooth_envelope(contrast_per_beat)
     points: list[tuple[float, float]] = []
     for beat in range(total_beats + 1):
         span_idx = span_index(spans, float(beat))
-        start, end, name = spans[span_idx]
+        start, end, _name = spans[span_idx]
         length = max(1e-6, end - start)
         position = min(1.0, max(0.0, (beat - start) / length))
         arch = math.sin(math.pi * position)
-        ease = ease_by_phrase[span_idx]
-        factor = 1.0 + 0.05 * arch - ease * (1.0 - arch)
+        ease = float(ease_envelope[beat])
+        factor = 1.0 + 0.025 * arch - ease * (1.0 - arch)
         if span_idx == len(spans) - 1:
-            factor *= 1.0 - 0.20 * position
-        if name == "contrast":
-            factor *= 1.07
-        factor *= 1.0 + 0.02 * smooth[beat]
+            factor *= 1.0 - 0.08 * position
+        factor *= float(contrast_envelope[beat])
+        factor *= 1.0 + 0.008 * smooth[beat]
         factor = min(1.35, max(0.60, factor))
         points.append((float(beat), float(base_bpm * factor)))
     return TempoMap(points=tuple(points))
@@ -271,6 +288,18 @@ def _smooth_series(raw: np.ndarray) -> np.ndarray:
     kernel = np.array([0.25, 0.5, 0.25])
     first = np.convolve(raw, kernel, mode="same")
     return np.convolve(first, kernel, mode="same")
+
+
+def _smooth_envelope(values: np.ndarray) -> np.ndarray:
+    """Two-pass boxcar with edge replication so constants stay constant.
+
+    Plain ``same`` convolution zero-pads, which would drag the ease and
+    contrast envelopes down at the piece edges; replicating the edge keeps
+    phrase-boundary crossfades interior-only.
+    """
+    kernel = np.array([0.25, 0.5, 0.25])
+    first = np.convolve(np.pad(values, 1, mode="edge"), kernel, mode="valid")
+    return np.convolve(np.pad(first, 1, mode="edge"), kernel, mode="valid")
 
 
 def _smooth_offset_series(
