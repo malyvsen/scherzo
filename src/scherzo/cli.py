@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import random
+import sys
 from datetime import datetime
 from pathlib import Path
 
@@ -10,6 +11,7 @@ import cyclopts
 
 from scherzo.compose import compose, tonic_name
 from scherzo.fetch import fetch_all
+from scherzo.progress import ProgressBar
 from scherzo.render import NumpySampler, write_audio
 from scherzo.seed import load_seed_theme
 
@@ -40,6 +42,7 @@ def generate(
         Total length target; the form still emerges from sectional appetites.
     """
     drawn = seed if seed is not None else random.randrange(2**31)
+    print("composing…", file=sys.stderr)
     theme = load_seed_theme(seed_theme)
     piece = compose(theme, seed=drawn, bars=bars)
     stem = (
@@ -51,7 +54,11 @@ def generate(
     sampler = NumpySampler.load(
         Path("data/samples"), pitches=tuple(event.pitch for event in piece.events)
     )
-    audio = sampler.render_events(piece.events, piece.tempo_bpm)
+    print(f"rendering {len(piece.events)} notes…", file=sys.stderr)
+    bar = ProgressBar(len(piece.events))
+    audio = sampler.render_events(piece.events, piece.tempo_bpm, on_progress=bar.update)
+    bar.close()
+    print("writing…", file=sys.stderr)
     wav = write_audio(stem.with_suffix(".wav"), audio, sampler.sample_rate)
     mp3 = write_audio(stem.with_suffix(".mp3"), audio, sampler.sample_rate)
     print(f"seed: {drawn}")

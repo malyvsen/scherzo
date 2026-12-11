@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 
 import numpy as np
@@ -46,3 +47,26 @@ def test_generate_missing_seed_theme_names_path(tmp_path: Path) -> None:
     missing = tmp_path / "nope.mid"
     with pytest.raises(FileNotFoundError, match=str(missing)):
         cli.generate(seed_theme=missing, seed=5, out=tmp_path / "piece", bars=8)
+
+
+def test_generate_shows_render_progress_on_stderr(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sampler = _stub_sampler()
+    monkeypatch.setattr(
+        cli.NumpySampler, "load", classmethod(lambda cls, *args, **kwargs: sampler)
+    )
+    real_bar = cli.ProgressBar
+    monkeypatch.setattr(cli, "ProgressBar", lambda total: real_bar(total, enabled=True))
+    cli.generate(seed_theme=FIXTURE, seed=5, out=tmp_path / "piece", bars=8)
+    captured = capsys.readouterr()
+    assert "seed: 5" in captured.out
+    assert "key: " in captured.out
+    assert str(tmp_path / "piece.wav") in captured.out
+    assert str(tmp_path / "piece.mp3") in captured.out
+    assert "composing" in captured.err
+    assert "writing" in captured.err
+    match = re.search(r"rendering (\d+) notes", captured.err)
+    assert match is not None
+    assert f"{match.group(1)}/{match.group(1)}" in captured.err
+    assert "100%" in captured.err
