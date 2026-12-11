@@ -21,7 +21,6 @@ the engine meters verses in 3 or 4 beats per bar; rhythms are untouched.
 from __future__ import annotations
 
 import re
-import sys
 from pathlib import Path
 from typing import TypedDict
 
@@ -551,40 +550,33 @@ W_ZLOBIE_LEZY: CarolNotes = [
 
 class Carol(TypedDict):
     beats_per_bar: int
-    source_key: str
     notes: CarolNotes
 
 
 CAROLS: dict[str, Carol] = {
-    # filename stem -> meter, source key (for the comment trail), and notes.
+    # filename stem -> meter and notes.
     "lulajze-jezuniu": {
         "beats_per_bar": 3,
-        "source_key": "F major",
         "notes": LULAJZE_JEZUNIU,
     },
     "dzisiaj-w-betlejem": {
         "beats_per_bar": 3,
-        "source_key": "G major",
         "notes": DZISIAJ_W_BETLEJEM,
     },
     "przybiezeli-do-betlejem": {
         "beats_per_bar": 4,
-        "source_key": "Eb major 2/4, barred as 4/4",
         "notes": PRZYBIEZELI_DO_BETLEJEM,
     },
     "bog-sie-rodzi": {
         "beats_per_bar": 3,
-        "source_key": "Eb major",
         "notes": BOG_SIE_RODZI,
     },
     "wsrod-nocnej-ciszy": {
         "beats_per_bar": 4,
-        "source_key": "Bb major 2/4, barred as 4/4",
         "notes": WSROD_NOCNEJ_CISZY,
     },
     "w-zlobie-lezy": {
         "beats_per_bar": 3,
-        "source_key": "G major",
         "notes": W_ZLOBIE_LEZY,
     },
 }
@@ -652,4 +644,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    main()

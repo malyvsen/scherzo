@@ -35,7 +35,7 @@ def generate(
     Parameters
     ----------
     seed_theme:
-        Lullaby-like Type-1 MIDI the piece grows out of.
+        Full-verse Type-1 MIDI the piece grows out of.
     seed:
         RNG seed; a random one is drawn and echoed when omitted.
     out:

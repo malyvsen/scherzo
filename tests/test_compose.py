@@ -30,7 +30,7 @@ from scherzo.seed import SeedNote, SeedTheme, load_seed_theme
 FIXTURE = Path(__file__).parent / "fixtures" / "lullaby.mid"
 
 # Golden MIDI bytes for the 4/4 lullaby fixture: recall/doodle/develop/return and
-# coda paths must stay byte-identical as meter support lands.
+# coda paths must stay byte-identical.
 _GOLDEN_COMPOSE_11 = "67694c136898a7e823816bdc79656c4aaf8598773d1165e3ae9b23556cc6a28e"
 _GOLDEN_RETURN_16 = "c10cb84e6d5a5fa65d14a6817224b27defaec128d78394393224e802193fa9ec"
 _GOLDEN_CODA = "e03f3c10349040f31d99732b18617bf072c371efd3ba3a0943fe21431999fd7f"
@@ -87,6 +87,88 @@ def _event_overlap(a: Piece, b: Piece) -> float:
     first = {(round(e.onset_beats, 6), e.pitch) for e in a.events}
     second = {(round(e.onset_beats, 6), e.pitch) for e in b.events}
     return len(first & second) / max(len(first), len(second))
+
+
+def _quarter_theme(
+    pitches: list[int], beats_per_bar: int, final_beats: float = 2.0
+) -> SeedTheme:
+    """C-major verse of quarter notes with a held final (transposition-identity)."""
+    notes = tuple(
+        SeedNote(
+            pitch=pitch,
+            onset_beats=float(i),
+            duration_beats=final_beats if i == len(pitches) - 1 else 1.0,
+        )
+        for i, pitch in enumerate(pitches)
+    )
+    return SeedTheme(
+        notes=notes,
+        rhythm=tuple(float(i) for i in range(len(pitches))),
+        beats_per_bar=beats_per_bar,
+    )
+
+
+def _major_walk(length: int) -> list[int]:
+    scale = (60, 62, 64, 65, 67, 69, 71, 72)
+    return [scale[i % len(scale)] for i in range(length)]
+
+
+def _statement_copies(
+    events: tuple[NoteEvent, ...],
+    theme: SeedTheme,
+    section_start: float,
+    statement_beats: float,
+    statements: int,
+) -> None:
+    """Every verse statement in the section is complete and disjoint from the next."""
+    # Tonic 0 in C major transposes onto itself, so theme triples match literally.
+    # Left-hand voices sit below pitch 60 and never collide with the walk.
+    theme_triples = {
+        (note.pitch, note.onset_beats, note.duration_beats) for note in theme.notes
+    }
+    theme_end = max(n.onset_beats + n.duration_beats for n in theme.notes)
+    for repeat in range(statements):
+        offset = section_start + repeat * statement_beats
+        matched = [
+            event
+            for event in events
+            if section_start
+            <= event.onset_beats
+            < section_start + statements * statement_beats
+            and (event.pitch, event.onset_beats - offset, event.duration_beats)
+            in theme_triples
+        ]
+        assert len(matched) == len(theme.notes)
+        assert max(e.onset_beats + e.duration_beats for e in matched) <= (
+            offset + theme_end
+        )
+    first_end = max(
+        event.onset_beats + event.duration_beats
+        for event in events
+        if event.onset_beats < section_start + statement_beats
+        and event.pitch >= 60
+        and event.duration_beats >= 1.0
+    )
+    assert first_end <= section_start + statement_beats
+
+
+def _render_long_verse(
+    theme: SeedTheme, return_bars: int, develop_bars: int = 4
+) -> Piece:
+    params = RealizedParams(
+        tonic=0,
+        mode="major",
+        tempo_bpm=100.0,
+        contrast_bars=0,
+        return_bars=return_bars,
+        develop_bars=develop_bars,
+        base_velocity=80,
+        texture="alberti",
+        ornament_density=0.0,
+        progression_idx=0,
+    )
+    rng = np.random.default_rng(0)
+    return render_piece(theme, params, sample_latents(rng), np.random.default_rng(1))
 
 
 def test_same_seed_is_byte_identical(tmp_path: Path) -> None:
@@ -214,6 +296,7 @@ def test_revise_loop_chains_from_incumbent(monkeypatch: pytest.MonkeyPatch) -> N
             form=(),
             latents=latents,
             score=scores[params],
+            beats_per_bar=4,
         )
 
     monkeypatch.setattr(compose_mod, "jitter", fake_jitter)
@@ -312,88 +395,6 @@ def test_voice_bandpass_rewards_steps_over_drones() -> None:
     )
     assert score_breakdown(_drone(), theme)["voice"] <= 0.5
     assert 0.8 <= score_breakdown(stepwise, theme)["voice"] <= 1.0
-
-
-def _quarter_theme(
-    pitches: list[int], beats_per_bar: int, final_beats: float = 2.0
-) -> SeedTheme:
-    """C-major verse of quarter notes with a held final (transposition-identity)."""
-    notes = tuple(
-        SeedNote(
-            pitch=pitch,
-            onset_beats=float(i),
-            duration_beats=final_beats if i == len(pitches) - 1 else 1.0,
-        )
-        for i, pitch in enumerate(pitches)
-    )
-    return SeedTheme(
-        notes=notes,
-        rhythm=tuple(float(i) for i in range(len(pitches))),
-        beats_per_bar=beats_per_bar,
-    )
-
-
-def _major_walk(length: int) -> list[int]:
-    scale = (60, 62, 64, 65, 67, 69, 71, 72)
-    return [scale[i % len(scale)] for i in range(length)]
-
-
-def _statement_copies(
-    events: tuple[NoteEvent, ...],
-    theme: SeedTheme,
-    section_start: float,
-    statement_beats: float,
-    statements: int,
-) -> None:
-    """Every verse statement in the section is complete and disjoint from the next."""
-    # Tonic 0 in C major transposes onto itself, so theme triples match literally.
-    # Left-hand voices sit below pitch 60 and never collide with the walk.
-    theme_triples = {
-        (note.pitch, note.onset_beats, note.duration_beats) for note in theme.notes
-    }
-    theme_end = max(n.onset_beats + n.duration_beats for n in theme.notes)
-    for repeat in range(statements):
-        offset = section_start + repeat * statement_beats
-        matched = [
-            event
-            for event in events
-            if section_start
-            <= event.onset_beats
-            < section_start + statements * statement_beats
-            and (event.pitch, event.onset_beats - offset, event.duration_beats)
-            in theme_triples
-        ]
-        assert len(matched) == len(theme.notes)
-        assert max(e.onset_beats + e.duration_beats for e in matched) <= (
-            offset + theme_end
-        )
-    first_end = max(
-        event.onset_beats + event.duration_beats
-        for event in events
-        if event.onset_beats < section_start + statement_beats
-        and event.pitch >= 60
-        and event.duration_beats >= 1.0
-    )
-    assert first_end <= section_start + statement_beats
-
-
-def _render_long_verse(
-    theme: SeedTheme, return_bars: int, develop_bars: int = 4
-) -> Piece:
-    params = RealizedParams(
-        tonic=0,
-        mode="major",
-        tempo_bpm=100.0,
-        contrast_bars=0,
-        return_bars=return_bars,
-        develop_bars=develop_bars,
-        base_velocity=80,
-        texture="alberti",
-        ornament_density=0.0,
-        progression_idx=0,
-    )
-    rng = np.random.default_rng(0)
-    return render_piece(theme, params, sample_latents(rng), np.random.default_rng(1))
 
 
 def test_recall_states_full_verse_without_overlap_or_truncation() -> None:

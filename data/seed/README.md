@@ -18,9 +18,9 @@ public repo.
 
 | File | Carol | Meter | Beats | Bars | Provenance |
 | --- | --- | --- | --- | --- | --- |
-| `lulajze-jezuniu.mid` | Lulajze Jezuniu | 3/4 | 72 | 24 | Anonymous lullaby-carol; text attested 1705, in print 1767; melody in Mioduszewski, Pastoralki i koledy (1843); quoted by Chopin in the B-minor Scherzo trio |
+| `lulajze-jezuniu.mid` | Lulajże Jezuniu | 3/4 | 72 | 24 | Anonymous lullaby-carol; text attested 1705, in print 1767; melody in Mioduszewski, Pastorałki i kolędy (1843); quoted by Chopin in the B-minor Scherzo trio |
 | `dzisiaj-w-betlejem.mid` | Dzisiaj w Betlejem | 3/4 | 78 | 26 | Anonymous, 17th c.; in Siedlecki's songbook, 1878; polonaise rhythm |
-| `przybiezeli-do-betlejem.mid` | Przybiezeli do Betlejem | 4/4 | 48 | 12 | Anonymous, 17th c.; text in Zabczyc's Symfonie anielskie, 1631; melody in Mioduszewski (1843) and Siedlecki (1878); source meter 2/4, barred here as 4/4 |
-| `bog-sie-rodzi.mid` | Bog sie rodzi | 3/4 | 49 | 17 | Text by F. Karpinski, Piesni nabozne (Suprasl, 1792); melody a traditional 16th-c. coronation polonaise, in Mioduszewski's Spiewnik koscielny (1838) |
-| `wsrod-nocnej-ciszy.mid` | Wsrod nocnej ciszy | 4/4 | 40 | 10 | Anonymous, 18th/19th c.; in Mioduszewski's supplement, 1853; source meter 2/4, barred here as 4/4 |
-| `w-zlobie-lezy.mid` | W zlobie lezy | 3/4 | 60 | 20 | Attributed to P. Skarga (d. 1612); polonaise-like melody in the Wladyslaw IV coronation-polonaise tradition, in the Staniatki and Franciscan cantionals |
+| `przybiezeli-do-betlejem.mid` | Przybieżeli do Betlejem | 4/4 | 48 | 12 | Anonymous, 17th c.; text in Żabczyc's Symfonie anielskie, 1631; melody in Mioduszewski (1843) and Siedlecki (1878); source meter 2/4, barred here as 4/4 |
+| `bog-sie-rodzi.mid` | Bóg się rodzi | 3/4 | 49 | 17 | Text by F. Karpiński, Pieśni nabożne (Supraśl, 1792); melody a traditional 16th-c. coronation polonaise, in Mioduszewski's Śpiewnik kościelny (1838) |
+| `wsrod-nocnej-ciszy.mid` | Wśród nocnej ciszy | 4/4 | 40 | 10 | Anonymous, 18th/19th c.; in Mioduszewski's supplement, 1853; source meter 2/4, barred here as 4/4 |
+| `w-zlobie-lezy.mid` | W żłobie leży | 3/4 | 60 | 20 | Attributed to P. Skarga (d. 1612); polonaise-like melody in the Władysław IV coronation-polonaise tradition, in the Staniątki and Franciscan cantionals |

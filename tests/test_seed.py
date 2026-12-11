@@ -8,6 +8,24 @@ from scherzo.seed import SeedNote, load_seed_theme
 FIXTURE = Path(__file__).parent / "fixtures" / "lullaby.mid"
 
 
+def _write_melody(
+    path: Path, events: list[tuple[int, int, int]], numerator: int | None = None
+) -> None:
+    mid = mido.MidiFile(type=1, ticks_per_beat=480)
+    track = mido.MidiTrack()
+    if numerator is not None:
+        track.append(
+            mido.MetaMessage(
+                "time_signature", numerator=numerator, denominator=4, time=0
+            )
+        )
+    for pitch, onset_ticks, duration_ticks in events:
+        track.append(mido.Message("note_on", note=pitch, velocity=80, time=onset_ticks))
+        track.append(mido.Message("note_off", note=pitch, time=duration_ticks))
+    mid.tracks.append(track)
+    mid.save(path)
+
+
 def test_load_fixture_is_deterministic() -> None:
     assert load_seed_theme(FIXTURE) == load_seed_theme(FIXTURE)
 
@@ -99,24 +117,6 @@ def test_staggered_tracks_merge(tmp_path: Path) -> None:
     mid.save(path)
     theme = load_seed_theme(path)
     assert sorted(note.pitch for note in theme.notes) == [48, 72]
-
-
-def _write_melody(
-    path: Path, events: list[tuple[int, int, int]], numerator: int | None = None
-) -> None:
-    mid = mido.MidiFile(type=1, ticks_per_beat=480)
-    track = mido.MidiTrack()
-    if numerator is not None:
-        track.append(
-            mido.MetaMessage(
-                "time_signature", numerator=numerator, denominator=4, time=0
-            )
-        )
-    for pitch, onset_ticks, duration_ticks in events:
-        track.append(mido.Message("note_on", note=pitch, velocity=80, time=onset_ticks))
-        track.append(mido.Message("note_off", note=pitch, time=duration_ticks))
-    mid.tracks.append(track)
-    mid.save(path)
 
 
 def test_triple_meter_detected(tmp_path: Path) -> None:

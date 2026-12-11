@@ -43,9 +43,7 @@ class SeedTheme:
 
     notes: tuple[SeedNote, ...]
     rhythm: tuple[float, ...]
-    beats_per_bar: int = (
-        4  # 3 for triple (3/4) carols, else 4; missing meter defaults to 4
-    )
+    beats_per_bar: int  # 3 for triple (3/4) carols, else 4
 
     def intervals(self) -> tuple[int, ...]:
         """Successive melodic intervals in semitones."""
@@ -61,7 +59,7 @@ def load_seed_theme(path: str | Path) -> SeedTheme:
     if not midi_path.is_file():
         raise FileNotFoundError(
             f"seed theme not found: expected a MIDI file at {midi_path} "
-            "(place a lullaby-like Type-1 MIDI there)"
+            "(place a full-verse Type-1 MIDI there)"
         )
     mid = mido.MidiFile(midi_path)
     notes = _monophonize(_extract_notes(mid), midi_path)
