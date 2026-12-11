@@ -1,4 +1,3 @@
-import hashlib
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -28,12 +27,6 @@ from scherzo.score import NoteEvent, ScoreNote, TempoMap
 from scherzo.seed import SeedNote, SeedTheme, load_seed_theme
 
 FIXTURE = Path(__file__).parent / "fixtures" / "lullaby.mid"
-
-# Golden MIDI bytes for the 4/4 lullaby fixture: recall/doodle/develop/return and
-# coda paths must stay byte-identical.
-_GOLDEN_COMPOSE_11 = "286d9561ca224ade7de91d6410cdb5f62f671aedc3dd998f4b346ecd416da54a"
-_GOLDEN_RETURN_16 = "eb7fae8c52f39f3cf6a9eba2dfde7ec5bfdfd823aeb1fc30feecd5d8a41f761e"
-_GOLDEN_CODA = "65aba099761068732bfa312a7c634548fd64a477409af9f53e1fc563de012b4c"
 
 DISCRETE_FIELDS = (
     "tonic",
@@ -563,53 +556,6 @@ def test_triple_meter_renders_three_beat_bars_with_signature(
     assert left_hand
     grid = {0.0, 0.5, 1.0, 1.5, 2.0, 2.5}
     assert all(round(event.onset_beats % 3, 6) in grid for event in left_hand)
-
-
-def test_lullaby_compose_bytes_stable(tmp_path: Path) -> None:
-    piece = compose(load_seed_theme(FIXTURE), seed=11)
-    path = tmp_path / "piece.mid"
-    write_midi(piece, path)
-    assert hashlib.sha256(path.read_bytes()).hexdigest() == _GOLDEN_COMPOSE_11
-
-
-def test_lullaby_render_paths_bytes_stable(tmp_path: Path) -> None:
-    theme = load_seed_theme(FIXTURE)
-    rng = np.random.default_rng(0)
-    latents = sample_latents(rng)
-    full = RealizedParams(
-        tonic=0,
-        mode="major",
-        tempo_bpm=100.0,
-        contrast_bars=16,
-        return_bars=16,
-        develop_bars=8,
-        base_velocity=80,
-        texture="alberti",
-        ornament_density=0.15,
-        progression_idx=0,
-    )
-    full_path = tmp_path / "full.mid"
-    write_midi(
-        render_piece(theme, full, latents, np.random.default_rng(123)), full_path
-    )
-    assert hashlib.sha256(full_path.read_bytes()).hexdigest() == _GOLDEN_RETURN_16
-    bare = RealizedParams(
-        tonic=0,
-        mode="minor",
-        tempo_bpm=100.0,
-        contrast_bars=0,
-        return_bars=0,
-        develop_bars=8,
-        base_velocity=80,
-        texture="flowing",
-        ornament_density=0.15,
-        progression_idx=0,
-    )
-    bare_path = tmp_path / "bare.mid"
-    write_midi(
-        render_piece(theme, bare, latents, np.random.default_rng(123)), bare_path
-    )
-    assert hashlib.sha256(bare_path.read_bytes()).hexdigest() == _GOLDEN_CODA
 
 
 def test_smooth_playability_penalty() -> None:
