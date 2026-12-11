@@ -127,6 +127,29 @@ def noise_inventory() -> dict[str, tuple[str, ...]]:
     }
 
 
+def noise_filenames() -> list[str]:
+    """Every noise-layer cache filename."""
+    return [f"{name}.ogg" for names in noise_inventory().values() for name in names]
+
+
+def require_noise_files(directory: str | Path) -> list[Path]:
+    """Resolve pedal/release/sympathetic noise files, failing loudly on the first gap."""
+    samples_dir = Path(directory)
+    if not samples_dir.is_dir():
+        raise FileNotFoundError(
+            f"piano samples not found: expected a directory at {samples_dir} "
+            "(run `scherzo fetch-samples` to download them)"
+        )
+    resolved = [samples_dir / name for name in noise_filenames()]
+    for path in resolved:
+        if not path.is_file():
+            raise FileNotFoundError(
+                f"piano sample missing: expected {path} "
+                "(run `scherzo fetch-samples` to download it)"
+            )
+    return resolved
+
+
 def require_samples(
     directory: str | Path, pitches: tuple[int, ...] | None = None
 ) -> list[Path]:
