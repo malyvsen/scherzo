@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import numpy as np
 import pytest
 import soundfile as sf
@@ -114,7 +116,7 @@ def test_layer_selection_follows_velocity() -> None:
     assert NumpySampler.layer_for_velocity(64) == 8
 
 
-def test_missing_samples_fail_loudly(tmp_path) -> None:  # type: ignore[no-untyped-def]
+def test_missing_samples_fail_loudly(tmp_path: Path) -> None:
     with pytest.raises(FileNotFoundError, match=str(tmp_path)):
         NumpySampler.load(tmp_path / "nope")
     with pytest.raises(FileNotFoundError, match="C4v1.ogg"):
@@ -130,7 +132,7 @@ def test_uncovered_pitch_fails_loudly() -> None:
         )
 
 
-def test_write_audio_wav_and_mp3(tmp_path) -> None:  # type: ignore[no-untyped-def]
+def test_write_audio_wav_and_mp3(tmp_path: Path) -> None:
     sampler = _sampler()
     audio = sampler.render_events(
         (NoteEvent(pitch=60, onset_beats=0.0, duration_beats=1.0, velocity=80),), 60.0

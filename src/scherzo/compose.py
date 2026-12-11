@@ -9,6 +9,7 @@ keeps the best of several scored proposals.
 
 from __future__ import annotations
 
+import itertools
 import logging
 import math
 from dataclasses import dataclass, replace
@@ -81,18 +82,18 @@ def compose(
     rng = np.random.default_rng(seed)
     latents = sample_latents(rng)
     params = realize(latents, rng, bars)
-    best = render_piece(seed_theme, params, latents, _child(rng))
+    best = render_piece(seed_theme, params, latents, _spawn(rng))
     for _ in range(rounds):
         for _ in range(proposals):
             candidate = render_piece(
-                seed_theme, jitter(params, rng), latents, _child(rng)
+                seed_theme, jitter(params, rng), latents, _spawn(rng)
             )
             if candidate.score > best.score:
                 best = candidate
     logger.debug(
         "composed seed=%d %s %s %d bars score=%.3f",
         seed,
-        _tonic_name(best.tonic),
+        tonic_name(best.tonic),
         best.mode,
         sum(length for _, length in best.form),
         best.score,
@@ -111,7 +112,7 @@ def write_midi(piece: Piece, path: str | Path) -> None:
         mido.MetaMessage("set_tempo", tempo=mido.bpm2tempo(piece.tempo_bpm), time=0)
     )
     meta.append(mido.MetaMessage("time_signature", numerator=4, denominator=4, time=0))
-    meta.append(mido.MetaMessage("key_signature", key=_tonic_name(piece.tonic), time=0))
+    meta.append(mido.MetaMessage("key_signature", key=tonic_name(piece.tonic), time=0))
     piano = mido.MidiTrack()
     mid.tracks.append(piano)
     piano.append(mido.Message("program_change", program=0, time=0))
@@ -303,12 +304,11 @@ def render_piece(
         bar += length
 
     progression = _choose_progression(params.mode, rng)
-    tender = params.base_velocity < 72
     place(_render_recall(melody, params, scale, progression, rng), "recall", 8)
     place(_render_doodle(melody, params, scale, progression, rng), "doodle", 4)
     if params.contrast_bars:
         place(
-            _render_contrast(melody, params, progression, rng),
+            _render_contrast(params, progression, rng),
             "contrast",
             params.contrast_bars,
         )
@@ -319,12 +319,12 @@ def render_piece(
     )
     if params.return_bars:
         place(
-            _render_return(melody, params, scale, progression, tender, rng),
+            _render_return(melody, params, scale, progression, rng),
             "return",
             params.return_bars,
         )
     else:
-        place(_render_coda(params, progression, rng), "coda", 2)
+        place(_render_coda(params, progression), "coda", 2)
     score = score_breakdown(tuple(events), seed_theme)["total"]
     return Piece(
         events=tuple(events),
@@ -337,20 +337,21 @@ def render_piece(
     )
 
 
-def _child(rng: np.random.Generator) -> np.random.Generator:
+def _spawn(rng: np.random.Generator) -> np.random.Generator:
+    """Independent stream for one proposal so revisions don't correlate through shared state."""
     return np.random.default_rng(int(rng.integers(0, 2**63)))
 
 
 _MAJOR_SCALE = (0, 2, 4, 5, 7, 9, 11)
 _MINOR_SCALE = (0, 2, 3, 5, 7, 8, 10)
-_C_MAJOR = (0, 2, 4, 5, 7, 9, 11)
 _TONIC_NAMES = ("C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B")
 
 _MAJOR_PROGRESSIONS = ((0, 4, 5, 3), (0, 5, 3, 4), (5, 3, 0, 4))
 _MINOR_PROGRESSIONS = ((0, 5, 2, 6), (0, 3, 5, 4), (0, 6, 2, 4))
 
 
-def _tonic_name(tonic: int) -> str:
+def tonic_name(tonic: int) -> str:
+    """Pitch-class name of a tonic (0-11), flat-spelled like the key signatures we write."""
     return _TONIC_NAMES[tonic % 12]
 
 
@@ -365,7 +366,7 @@ def _seed_degree(pitch: int) -> int:
     degree = min(
         range(7),
         key=lambda d: min(
-            (pitch_class - _C_MAJOR[d]) % 12, (_C_MAJOR[d] - pitch_class) % 12
+            (pitch_class - _MAJOR_SCALE[d]) % 12, (_MAJOR_SCALE[d] - pitch_class) % 12
         ),
     )
     return octave * 7 + int(degree)
@@ -425,7 +426,7 @@ def _fit_progression_bar(
 
 def _chord_voicing(tonic: int, scale: tuple[int, ...], degree: int) -> list[int]:
     root, third, fifth = _chord_tones(tonic, scale, degree)
-    low_root = 41 + (((root - 41) % 12 + 12) % 12) - 6
+    low_root = 35 + (root - 35) % 12
     return [low_root, low_root + (third - root), low_root + (fifth - root)]
 
 
@@ -597,13 +598,11 @@ def _render_doodle(
 
 
 def _render_contrast(
-    melody: list[NoteEvent],
     params: RealizedParams,
     progression: tuple[int, ...],
     rng: np.random.Generator,
 ) -> list[NoteEvent]:
     """Contrast: stormy outburst conditioned against the seed — minor, low, dense."""
-    del melody
     tonic = (
         (params.tonic + 9) % 12 if params.mode == "major" else (params.tonic + 4) % 12
     )
@@ -704,10 +703,10 @@ def _render_return(
     params: RealizedParams,
     scale: tuple[int, ...],
     progression: tuple[int, ...],
-    tender: bool,
     rng: np.random.Generator,
 ) -> list[NoteEvent]:
     """Return appetite made audible: the seed restated, transformed, with final breadth."""
+    tender = params.base_velocity < 72
     statements = max(1, params.return_bars // 8)
     refrain: list[NoteEvent] = []
     for repeat in range(statements):
@@ -769,10 +768,9 @@ def _render_return(
 
 
 def _render_coda(
-    params: RealizedParams, progression: tuple[int, ...], rng: np.random.Generator
+    params: RealizedParams, progression: tuple[int, ...]
 ) -> list[NoteEvent]:
     """No appetite for return: close quickly on the tonic."""
-    del rng
     scale = _MINOR_SCALE if params.mode == "minor" else _MAJOR_SCALE
     events: list[NoteEvent] = []
     for bar in range(2):
@@ -796,9 +794,6 @@ def _top_voice(events: tuple[NoteEvent, ...]) -> list[int]:
             event.pitch, by_onset.get(event.onset_beats, 0)
         )
     return [by_onset[onset] for onset in sorted(by_onset)]
-
-
-import itertools
 
 
 def _bigrams(line: list[int]) -> list[tuple[int, int]]:

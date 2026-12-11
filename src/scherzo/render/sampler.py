@@ -42,7 +42,7 @@ class Renderer(Protocol):
     ) -> np.ndarray: ...
 
 
-class NumpySampler:
+class NumpySampler(Renderer):
     """Salamander Grand V3 multisampler: nearest root, nearest layer, sinc pitch shift."""
 
     def __init__(
@@ -52,7 +52,13 @@ class NumpySampler:
         sample_rate: int = 44100,
     ) -> None:
         self.sample_rate = sample_rate
-        self._note_paths = dict(note_paths)
+        self._note_files = {
+            note_sample_name(root, layer): path
+            for (root, layer), path in note_paths.items()
+        }
+        self._layers_by_root: dict[str, set[int]] = {}
+        for root, layer in note_paths:
+            self._layers_by_root.setdefault(root, set()).add(layer)
         self._noise_paths = dict(noise_paths)
         self._audio_cache: dict[str, np.ndarray] = {}
 
@@ -83,6 +89,8 @@ class NumpySampler:
     ) -> NumpySampler:
         """In-memory seam for offline tests: skips the on-disk cache entirely."""
         sampler = cls({}, {}, sample_rate)
+        for root, layer in notes:
+            sampler._layers_by_root.setdefault(root, set()).add(layer)
         sampler._audio_cache.update(
             {
                 f"{root}v{layer}.ogg": np.asarray(audio, dtype=np.float32)
@@ -185,14 +193,7 @@ class NumpySampler:
 
     def _nearest_loaded_layer(self, root: str, velocity: int) -> int:
         want = self.layer_for_velocity(velocity)
-        layers = {layer for name, layer in self._note_paths if name == root}
-        for key in self._audio_cache:
-            filename = key.split(":")[0]
-            if filename.startswith(root + "v") and filename.endswith(".ogg"):
-                try:
-                    layers.add(int(filename[len(root) + 1 :].removesuffix(".ogg")))
-                except ValueError:
-                    continue
+        layers = self._layers_by_root.get(root)
         if not layers:
             raise ValueError(f"no sample loaded for root {root}")
         return min(sorted(layers), key=lambda layer: (abs(layer - want), layer))
@@ -219,10 +220,7 @@ class NumpySampler:
             return self._audio_cache[filename]
         path = self._noise_paths.get(filename)
         if path is None:
-            try:
-                path = self._note_paths.get(_split_note_filename(filename))
-            except ValueError:
-                path = None
+            path = self._note_files.get(filename)
         if path is None:
             if required:
                 raise ValueError(f"no sample loaded for {filename}")

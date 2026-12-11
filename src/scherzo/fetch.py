@@ -7,12 +7,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from scherzo.samples import (
-    NOTE_ROOTS,
-    VELOCITY_LAYERS,
-    noise_inventory,
-    subset_inventory,
-)
+from scherzo.samples import full_inventory, noise_inventory, subset_inventory
 
 logger = logging.getLogger(__name__)
 
@@ -31,11 +26,7 @@ Scope of this cache: {scope}
 
 def plan(full: bool) -> list[tuple[str, str]]:
     """(CDN URL, cache filename) pairs to download."""
-    notes = (
-        [f"{root}v{layer}.ogg" for layer in VELOCITY_LAYERS for root in NOTE_ROOTS]
-        if full
-        else subset_inventory()
-    )
+    notes = full_inventory() if full else subset_inventory()
     jobs = [(_note_url(name), name) for name in notes]
     for package, names in noise_inventory().items():
         jobs.extend(

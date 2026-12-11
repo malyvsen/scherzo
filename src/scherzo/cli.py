@@ -8,7 +8,7 @@ from pathlib import Path
 
 import cyclopts
 
-from scherzo.compose import compose
+from scherzo.compose import compose, tonic_name
 from scherzo.fetch import fetch_all
 from scherzo.render import NumpySampler, write_audio
 from scherzo.seed import load_seed_theme
@@ -56,7 +56,7 @@ def generate(
     mp3 = write_audio(stem.with_suffix(".mp3"), audio, sampler.sample_rate)
     print(f"seed: {drawn}")
     print(
-        f"key: {piece.tonic} {piece.mode}, tempo: {piece.tempo_bpm:.1f} bpm, "
+        f"key: {tonic_name(piece.tonic)} {piece.mode}, tempo: {piece.tempo_bpm:.1f} bpm, "
         f"form: {'-'.join(name for name, _ in piece.form)}, score: {piece.score:.3f}"
     )
     print(f"wav: {wav}")

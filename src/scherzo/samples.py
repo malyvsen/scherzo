@@ -134,12 +134,7 @@ def noise_filenames() -> list[str]:
 
 def require_noise_files(directory: str | Path) -> list[Path]:
     """Resolve pedal/release/sympathetic noise files, failing loudly on the first gap."""
-    samples_dir = Path(directory)
-    if not samples_dir.is_dir():
-        raise FileNotFoundError(
-            f"piano samples not found: expected a directory at {samples_dir} "
-            "(run `scherzo fetch-samples` to download them)"
-        )
+    samples_dir = _require_dir(directory)
     resolved = [samples_dir / name for name in noise_filenames()]
     for path in resolved:
         if not path.is_file():
@@ -154,12 +149,7 @@ def require_samples(
     directory: str | Path, pitches: tuple[int, ...] | None = None
 ) -> list[Path]:
     """Resolve sample files covering pitches, failing loudly on the first missing one."""
-    samples_dir = Path(directory)
-    if not samples_dir.is_dir():
-        raise FileNotFoundError(
-            f"piano samples not found: expected a directory at {samples_dir} "
-            "(run `scherzo fetch-samples` to download them)"
-        )
+    samples_dir = _require_dir(directory)
     wanted = (
         [
             note_sample_name(nearest_root(pitch), layer)
@@ -177,3 +167,13 @@ def require_samples(
                 "(run `scherzo fetch-samples` to download it)"
             )
     return resolved
+
+
+def _require_dir(directory: str | Path) -> Path:
+    samples_dir = Path(directory)
+    if not samples_dir.is_dir():
+        raise FileNotFoundError(
+            f"piano samples not found: expected a directory at {samples_dir} "
+            "(run `scherzo fetch-samples` to download them)"
+        )
+    return samples_dir
