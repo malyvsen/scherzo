@@ -80,6 +80,10 @@ class RealizedParams:
     texture: str  # "alberti" | "flowing" | "chordal"
     ornament_density: float
     progression_idx: int
+    recall_mode: str = "double"  # "double" | "single" | "fragment"
+    recall_lift: int = 0  # second-statement octave: 0 or 12
+    upper_cover: float = 0.0  # per-note prob of a soft third above the tune
+    melody_double: bool = False  # diatonic third below, same rhythm
 
 
 @dataclass(frozen=True)
@@ -327,6 +331,22 @@ def realize(
         )
     )
     ornament_density = float(min(0.6, max(0.0, 0.15 + 0.2 * latents.storm)))
+    mode_weights = np.array([1.0, 0.5 + max(0.0, latents.tenderness)])
+    mode_weights = mode_weights / mode_weights.sum()
+    _modes = ("double", "single")
+    _frag_w = 0.5 + 0.5 * max(0.0, latents.storm) + 0.5 * max(0.0, latents.tenderness)
+    frag_p = _frag_w / (2.0 + _frag_w)
+    pick = float(rng.random())
+    if pick < frag_p:
+        recall_mode = "fragment"
+    else:
+        recall_mode = str(rng.choice(_modes, p=mode_weights))
+    recall_lift = 12 if base_velocity < 66 else 0
+    upper_cover = float(
+        min(0.6, max(0.0, 0.25 + 0.2 * latents.tenderness + rng.uniform(-0.1, 0.1)))
+    )
+    double_p = float(min(0.6, max(0.0, 0.3 + 0.15 * latents.tenderness)))
+    melody_double = bool(rng.random() < double_p)
     return RealizedParams(
         tonic=tonic,
         mode=mode,
@@ -338,6 +358,10 @@ def realize(
         texture=texture,
         ornament_density=ornament_density,
         progression_idx=int(rng.integers(0, 3)),
+        recall_mode=recall_mode,
+        recall_lift=recall_lift,
+        upper_cover=upper_cover,
+        melody_double=melody_double,
     )
 
 
@@ -366,26 +390,38 @@ def jitter(params: RealizedParams, rng: np.random.Generator) -> RealizedParams:
                 max(0.0, params.ornament_density + float(rng.uniform(-0.05, 0.05))),
             )
         ),
+        upper_cover=float(
+            min(0.6, max(0.0, params.upper_cover + float(rng.uniform(-0.05, 0.05))))
+        ),
     )
 
     roll = float(rng.random())
-    if roll < 0.25:
+    if roll < 0.20:
         return replace(moved, texture=str(rng.choice(_TEXTURES)))
-    if roll < 0.32:
+    if roll < 0.25:
         return replace(moved, tonic=_step_fifths(params.tonic, rng))
-    if roll < 0.35:
+    if roll < 0.28:
         return replace(moved, mode="minor" if params.mode == "major" else "major")
-    if roll < 0.40:
+    if roll < 0.32:
         return replace(moved, contrast_bars=_step_form_level(params.contrast_bars, rng))
-    if roll < 0.45:
+    if roll < 0.36:
         return replace(moved, return_bars=_step_form_level(params.return_bars, rng))
-    if roll < 0.50:
+    if roll < 0.40:
         return replace(moved, develop_bars=_step_develop_bars(params.develop_bars, rng))
-    if roll < 0.55:
+    if roll < 0.44:
         choices = [
             i for i in range(len(_MAJOR_PROGRESSIONS)) if i != params.progression_idx
         ]
         return replace(moved, progression_idx=int(rng.choice(choices)))
+    if roll < 0.50:
+        options = [
+            m for m in ("double", "single", "fragment") if m != params.recall_mode
+        ]
+        return replace(moved, recall_mode=str(rng.choice(options)))
+    if roll < 0.54:
+        return replace(moved, recall_lift=0 if params.recall_lift else 12)
+    if roll < 0.58:
+        return replace(moved, melody_double=not params.melody_double)
     return moved
 
 
@@ -433,7 +469,9 @@ def render_piece(
     scale = _MINOR_SCALE if params.mode == "minor" else _MAJOR_SCALE
     beats = seed_theme.beats_per_bar
     statement_bars = _statement_bars(seed_theme)
-    recall_bars = 2 * statement_bars
+    recall_bars = (
+        statement_bars if params.recall_mode == "single" else 2 * statement_bars
+    )
     return_span = _return_span(params.return_bars, statement_bars)
     melody = _transpose_seed(seed_theme, params.tonic, scale)
     events: list[NoteEvent] = []
@@ -995,6 +1033,39 @@ def _render_left_hand(
     return events
 
 
+def _bedding_for_host(
+    host: NoteEvent,
+    tonic: int,
+    scale: tuple[int, ...],
+    params: RealizedParams,
+    rng: np.random.Generator,
+) -> list[NoteEvent]:
+    """Soft bedding around one tune note: third above (probabilistic) + third below."""
+    bed: list[NoteEvent] = []
+    if params.upper_cover > 0.0 and rng.random() < params.upper_cover:
+        upper = _diatonic_transpose(host.pitch, 2, tonic, scale)
+        if 21 <= upper <= 108 and upper != host.pitch:
+            bed.append(
+                replace(
+                    host,
+                    pitch=upper,
+                    duration_beats=max(0.1, host.duration_beats * 0.8),
+                    velocity=max(20, host.velocity - 8),
+                )
+            )
+    if params.melody_double:
+        lower = _diatonic_transpose(host.pitch, -2, tonic, scale)
+        if 21 <= lower <= 108 and lower != host.pitch:
+            bed.append(
+                replace(
+                    host,
+                    pitch=lower,
+                    velocity=max(20, host.velocity - 6),
+                )
+            )
+    return bed
+
+
 def _render_recall(
     melody: list[NoteEvent],
     params: RealizedParams,
@@ -1004,14 +1075,18 @@ def _render_recall(
     beats_per_bar: int,
     bass_prev: int | None = None,
 ) -> list[NoteEvent]:
-    """Recall: the seed melody twice, second statement re-registered with new LH.
+    """Recall: searchable statement of the seed tune with soft bedding.
 
-    Melody pitches stay literal so the verse is recognizable; the second
-    statement varies registration/figuration/LH (chordal then flowing),
-    not just an octave lift.
+    ``recall_mode`` picks coverage: ``double`` states the verse twice literally,
+    ``single`` once, ``fragment`` states it once then develops the motto across
+    the second span. ``recall_lift`` re-registers the second statement by an
+    octave; ``upper_cover``/``melody_double`` bed each tune note above/below.
+    The literal-double top-voice remains reachable (double, lift as before,
+    no cover, no doubling) but is one point among several.
     """
     statement = _melody_span(melody, beats_per_bar)
     bars = int(statement // beats_per_bar)
+    spans = 1 if params.recall_mode == "single" else 2
     first_refrain = melody
     second_refrain = [
         replace(note, onset_beats=note.onset_beats + statement) for note in melody
@@ -1029,49 +1104,91 @@ def _render_recall(
         section="recall",
         bass_prev=bass_prev,
     )
-    # Thread bass into the second statement's changed figuration.
-    last_start = (bars - 1) * beats_per_bar
-    last_basses = [
-        e.pitch
-        for e in first_lh
-        if last_start <= e.onset_beats < last_start + 0.5 and e.pitch < 60
-    ]
-    mid_bass = min(last_basses) if last_basses else bass_prev
-    second_lh = _render_left_hand(
-        scale,
-        params.tonic,
-        progression,
-        "flowing",
-        bars,
-        params.base_velocity,
-        rng,
-        melody=second_refrain,
-        beats_per_bar=beats_per_bar,
-        section="recall",
-        bass_prev=mid_bass,
-    )
-    second_lh = [replace(e, onset_beats=e.onset_beats + statement) for e in second_lh]
-    events = first_lh + second_lh
-    for repeat in range(2):
-        for i, note in enumerate(melody):
-            position = (repeat * statement + note.onset_beats) / (2 * statement)
-            lift = 5 if repeat == 1 else 0
-            pitch = note.pitch + (
-                12 if repeat == 1 and params.base_velocity < 66 else 0
-            )
-            host = replace(
-                note,
-                pitch=pitch,
-                onset_beats=repeat * statement + note.onset_beats,
-                velocity=_melody_velocity(params.base_velocity, position, rng, lift),
-                sustain=True,
-                una_corda=params.base_velocity < 60,
-            )
-            tail = repeat == 1 and i == len(melody) - 1
-            if not tail and rng.random() < params.ornament_density:
-                events.extend(_diatonic_ornament(host, params.tonic, scale, rng))
-            else:
-                events.append(host)
+    events = list(first_lh)
+    if spans == 2:
+        # Thread bass into the second statement's changed figuration.
+        last_start = (bars - 1) * beats_per_bar
+        last_basses = [
+            e.pitch
+            for e in first_lh
+            if last_start <= e.onset_beats < last_start + 0.5 and e.pitch < 60
+        ]
+        mid_bass = min(last_basses) if last_basses else bass_prev
+        second_lh = _render_left_hand(
+            scale,
+            params.tonic,
+            progression,
+            "flowing",
+            bars,
+            params.base_velocity,
+            rng,
+            melody=second_refrain,
+            beats_per_bar=beats_per_bar,
+            section="recall",
+            bass_prev=mid_bass,
+        )
+        second_lh = [
+            replace(e, onset_beats=e.onset_beats + statement) for e in second_lh
+        ]
+        events.extend(second_lh)
+
+    def _emit_literal(
+        note: NoteEvent, onset: float, position: float, lift: int, tail: bool
+    ) -> None:
+        host = replace(
+            note,
+            onset_beats=onset,
+            velocity=_melody_velocity(params.base_velocity, position, rng, lift),
+            sustain=True,
+            una_corda=params.base_velocity < 60,
+        )
+        if not tail and rng.random() < params.ornament_density:
+            ornamented = _diatonic_ornament(host, params.tonic, scale, rng)
+            events.extend(ornamented)
+            events.extend(_bedding_for_host(host, params.tonic, scale, params, rng))
+        else:
+            events.append(host)
+            events.extend(_bedding_for_host(host, params.tonic, scale, params, rng))
+
+    total = spans * statement
+    for i, note in enumerate(melody):
+        _emit_literal(note, note.onset_beats, note.onset_beats / total, 0, False)
+    if spans == 2:
+        if params.recall_mode == "fragment":
+            motto = _extract_motto(melody, beats_per_bar)
+            cursor = 0.0
+            seq_step, slot = 1, 0
+            while cursor < statement - 1e-9:
+                transformed = _sequence_variant(
+                    motto, slot % 3, seq_step, params.tonic, scale
+                )
+                for frag_note in transformed:
+                    onset = statement + cursor + frag_note.onset_beats
+                    if onset >= 2 * statement:
+                        break
+                    host = replace(
+                        frag_note,
+                        onset_beats=onset,
+                        velocity=_melody_velocity(
+                            params.base_velocity, onset / total, rng, 2
+                        ),
+                        sustain=True,
+                        una_corda=params.base_velocity < 60,
+                    )
+                    events.append(host)
+                    events.extend(
+                        _bedding_for_host(host, params.tonic, scale, params, rng)
+                    )
+                cursor += 2 * beats_per_bar
+                seq_step += 1
+                slot += 1
+        else:
+            for i, note in enumerate(melody):
+                position = (statement + note.onset_beats) / total
+                pitch = note.pitch + params.recall_lift
+                pitched = replace(note, pitch=pitch)
+                tail = i == len(melody) - 1
+                _emit_literal(pitched, statement + note.onset_beats, position, 5, tail)
     return sorted(events, key=lambda e: (e.onset_beats, e.pitch))
 
 
@@ -1299,7 +1416,7 @@ def _render_return(
     span_bars: int,
     bass_prev: int | None = None,
 ) -> list[NoteEvent]:
-    """Return as transformed reprise: head + developed middle + tail (cuts, no doubling)."""
+    """Return as transformed reprise: head + developed middle + tail, bedded by genome."""
     tender = params.base_velocity < 72
     statement = _melody_span(melody, beats_per_bar)
     span_beats = span_bars * beats_per_bar
@@ -1356,27 +1473,28 @@ def _render_return(
         bass_prev=bass_prev,
     )
     for note in head:
-        events.append(
-            replace(
-                note,
-                onset_beats=note.onset_beats,
-                velocity=_melody_velocity(params.base_velocity + 6, 0.5, rng),
-                sustain=True,
-                una_corda=tender and params.base_velocity < 60,
-            )
+        voiced = replace(
+            note,
+            onset_beats=note.onset_beats,
+            velocity=_melody_velocity(params.base_velocity + 6, 0.5, rng),
+            sustain=True,
+            una_corda=tender and params.base_velocity < 60,
         )
+        events.append(voiced)
+        events.extend(_bedding_for_host(voiced, params.tonic, scale, params, rng))
     for note in middle:
         events.append(note)
+        events.extend(_bedding_for_host(note, params.tonic, scale, params, rng))
     for note in tail:
-        events.append(
-            replace(
-                note,
-                onset_beats=note.onset_beats - (statement - tail_span) + tail_offset,
-                velocity=_melody_velocity(params.base_velocity + 6, 0.5, rng),
-                sustain=True,
-                una_corda=tender and params.base_velocity < 60,
-            )
+        voiced = replace(
+            note,
+            onset_beats=note.onset_beats - (statement - tail_span) + tail_offset,
+            velocity=_melody_velocity(params.base_velocity + 6, 0.5, rng),
+            sustain=True,
+            una_corda=tender and params.base_velocity < 60,
         )
+        events.append(voiced)
+        events.extend(_bedding_for_host(voiced, params.tonic, scale, params, rng))
     final_onset = span_bars * beats_per_bar - beats_per_bar
     last_start = final_onset
     last_basses = [
