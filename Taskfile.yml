@@ -1,0 +1,30 @@
+version: "3"
+
+includes:
+  python: taskfiles/python.yml
+
+# uv warns when VIRTUAL_ENV points at another project; drop it so uv targets this one.
+tasks:
+  init:
+    desc: Set up the development environment
+    deps: [prereqs]
+    cmds:
+      - git config core.hooksPath scripts/git-hooks
+      - env -u VIRTUAL_ENV uv sync --all-groups --all-extras --locked
+
+  check:
+    desc: Run all automated checks
+    deps: [init]
+    cmds:
+      - task: python:check
+
+  fix:
+    desc: Apply safe formatting and lint fixes
+    cmds:
+      - env -u VIRTUAL_ENV uv run --no-sync ruff check --fix .
+      - env -u VIRTUAL_ENV uv run --no-sync ruff format .
+
+  prereqs:
+    desc: Check that required programs are installed
+    cmds:
+      - bash scripts/check-prereqs.sh

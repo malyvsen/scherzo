@@ -1,0 +1,42 @@
+version: "3"
+
+# uv warns when VIRTUAL_ENV points at another project; drop it so uv targets this one.
+tasks:
+  check:
+    desc: Run all checks
+    deps: [ruff, ty, pytest, deptry]
+
+  pytest:
+    desc: Run unit tests
+    sources:
+      - "**/*.py"
+      - pyproject.toml
+    cmds:
+      # A new package has no tests yet; pytest uses exit code 5 for that valid state.
+      - env -u VIRTUAL_ENV uv run --no-sync pytest || test $? -eq 5
+
+  ruff:
+    desc: Check linting and formatting
+    sources:
+      - "**/*.py"
+      - pyproject.toml
+    cmds:
+      - env -u VIRTUAL_ENV uv run --no-sync ruff check .
+      - env -u VIRTUAL_ENV uv run --no-sync ruff format --check .
+
+  ty:
+    desc: Check typing
+    sources:
+      - "**/*.py"
+      - pyproject.toml
+    cmds:
+      - env -u VIRTUAL_ENV uv run --no-sync ty check
+
+  deptry:
+    desc: Check for dependency issues
+    sources:
+      - "**/*.py"
+      - pyproject.toml
+      - uv.lock
+    cmds:
+      - env -u VIRTUAL_ENV uv run --no-sync deptry .
