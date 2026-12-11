@@ -3,7 +3,7 @@
 Full sung verses — one per carol — as monophonic C-major transcriptions with
 true onset/duration rhythms and a held tonic final. The committed `.mid`
 files are the source of truth. Use one with e.g.
-`scherzo generate --seed-theme data/seed/lulajze-jezuniu.mid`.
+`task generate -- --seed-theme data/seed/lulajze-jezuniu.mid`.
 Rests are sung breaths; the 2/4 carols are barred as 4/4 since the engine
 meters verses in 3 or 4 beats.
 

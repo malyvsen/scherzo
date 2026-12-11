@@ -18,17 +18,17 @@ tasks:
     cmds:
       - task: python:check
 
-  generate:
-    desc: Compose and render a piano piece
-    deps: [init]
-    cmds:
-      - env -u VIRTUAL_ENV uv run --no-sync scherzo generate {{.CLI_ARGS}}
-
   fetch-samples:
     desc: Download piano samples
     deps: [init]
     cmds:
       - env -u VIRTUAL_ENV uv run --no-sync scherzo fetch-samples {{.CLI_ARGS}}
+
+  generate:
+    desc: Compose and render a piano piece
+    deps: [init]
+    cmds:
+      - env -u VIRTUAL_ENV uv run --no-sync scherzo generate {{.CLI_ARGS}}
 
   fix:
     desc: Apply safe formatting and lint fixes

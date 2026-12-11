@@ -140,7 +140,7 @@ def require_noise_files(directory: str | Path) -> list[Path]:
         if not path.is_file():
             raise FileNotFoundError(
                 f"piano sample missing: expected {path} "
-                "(run `scherzo fetch-samples` to download it)"
+                "(run `task fetch-samples` to download it)"
             )
     return resolved
 
@@ -160,7 +160,7 @@ def require_samples(
             if not path.is_file():
                 raise FileNotFoundError(
                     f"piano sample missing: expected {path} "
-                    "(run `scherzo fetch-samples` to download it)"
+                    "(run `task fetch-samples` to download it)"
                 )
         return resolved
     present: list[Path] = []
@@ -174,7 +174,7 @@ def require_samples(
             raise FileNotFoundError(
                 f"piano sample missing: expected a sample for root {root} "
                 f"in {samples_dir} "
-                "(run `scherzo fetch-samples` to download it)"
+                "(run `task fetch-samples` to download it)"
             )
         present.extend(hits)
     return present
@@ -185,6 +185,6 @@ def _require_dir(directory: str | Path) -> Path:
     if not samples_dir.is_dir():
         raise FileNotFoundError(
             f"piano samples not found: expected a directory at {samples_dir} "
-            "(run `scherzo fetch-samples` to download them)"
+            "(run `task fetch-samples` to download them)"
         )
     return samples_dir
