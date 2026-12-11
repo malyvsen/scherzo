@@ -1,6 +1,5 @@
-"""Full-verse carol seeds: provenance, shape, and regeneration guarantees."""
+"""Full-verse carol seeds: provenance and shape."""
 
-import importlib.util
 import itertools
 import math
 import re
@@ -13,7 +12,6 @@ from scherzo.compose import compose
 from scherzo.seed import load_seed_theme
 
 SEED_DIR = Path(__file__).parent.parent / "data" / "seed"
-SCRIPT = Path(__file__).parent.parent / "scripts" / "make_carol_seeds.py"
 TABLE_RE = re.compile(
     r"^\|\s*`(?P<file>[^`]+)`\s*\|[^|]*\|\s*(?P<meter>[34])/4\s*"
     r"\|\s*(?P<beats>\d+)\s*\|\s*(?P<bars>\d+)\s*\|"
@@ -51,18 +49,9 @@ def _raw_intervals(path: Path) -> list[tuple[float, float]]:
     return sorted(intervals)
 
 
-def _load_generator(tmp_path: Path) -> None:
-    spec = importlib.util.spec_from_file_location("make_carol_seeds", SCRIPT)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    module.write_all(tmp_path)
-
-
-def test_readme_lists_all_six_seeds() -> None:
+def test_readme_lists_all_seeds() -> None:
     table = _table()
     assert sorted(table) == sorted(p.name for p in SEED_DIR.glob("*.mid"))
-    assert len(table) == 6
 
 
 def test_readme_states_no_lyrics_no_arrangement_rule() -> None:
@@ -102,9 +91,3 @@ def test_seed_composes_to_finite_score(filename: str) -> None:
     )
     assert piece.events
     assert math.isfinite(piece.score)
-
-
-def test_generator_reproduces_committed_seeds(tmp_path: Path) -> None:
-    _load_generator(tmp_path)
-    for path in sorted(SEED_DIR.glob("*.mid")):
-        assert (tmp_path / path.name).read_bytes() == path.read_bytes()

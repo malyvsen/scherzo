@@ -1,11 +1,11 @@
 # Seed themes: traditional Polish carols
 
 Full sung verses — one per carol — as monophonic C-major transcriptions with
-true onset/duration rhythms and a held tonic final. Use one with e.g.
+true onset/duration rhythms and a held tonic final. The committed `.mid`
+files are the source of truth. Use one with e.g.
 `scherzo generate --seed-theme data/seed/lulajze-jezuniu.mid`.
-Regenerate them all with `python scripts/make_carol_seeds.py`, which writes
-these exact bytes from readable pitch lists (rests are sung breaths; the two
-2/4 carols are barred as 4/4 since the engine meters verses in 3 or 4 beats).
+Rests are sung breaths; the 2/4 carols are barred as 4/4 since the engine
+meters verses in 3 or 4 beats.
 
 ## Copyright
 
