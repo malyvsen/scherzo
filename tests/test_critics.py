@@ -46,3 +46,34 @@ def test_flat_velocity_scores_below_shaped(
         score_breakdown(piece.events, theme)["total"]
         > score_breakdown(flat, theme)["total"]
     )
+
+
+def test_subtle_humanization_scores_at_or_above_extreme_spread(
+    lullaby_theme: SeedTheme,
+) -> None:
+    theme = lullaby_theme
+    pitches = (60, 64, 67)
+    subtle = tuple(
+        NoteEvent(
+            pitch=pitch,
+            onset_beats=10.0 + i * 0.012,
+            duration_beats=1.0,
+            velocity=80,
+            sustain=True,
+        )
+        for i, pitch in enumerate(pitches)
+    )
+    extreme = tuple(
+        NoteEvent(
+            pitch=pitch,
+            onset_beats=10.0 + i * 0.1,
+            duration_beats=1.0,
+            velocity=80,
+            sustain=True,
+        )
+        for i, pitch in enumerate(pitches)
+    )
+    assert (
+        score_breakdown(subtle, theme)["total"]
+        >= score_breakdown(extreme, theme)["total"]
+    )

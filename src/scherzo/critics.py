@@ -27,6 +27,11 @@ from scherzo.seed import SeedTheme
 
 _PIANO_LO, _PIANO_HI = 21, 108
 
+# Onset tolerance for grid/playability: small enough to keep bridge/contrast
+# form selection stable, yet lifts grid fraction off exact-grid 0.0 so subtle
+# humanization counts as clean while larger flams still stand out.
+_ONSET_TOL_BEATS = 0.002
+
 _ARCH_TEMPLATE = (0.1, 0.3, 0.5, 0.7, 0.9, 1.0, 0.6, 0.3)
 _ARC_DENSITY_WEIGHT = 0.375
 _ARC_PITCH_WEIGHT = 0.375
@@ -233,7 +238,7 @@ def _grid_quantization(events: tuple[NoteEvent, ...]) -> float:
     quantized = sum(
         1
         for e in events
-        if abs(e.onset_beats * 2.0 - round(e.onset_beats * 2.0)) < 1e-9
+        if abs(e.onset_beats - round(e.onset_beats * 2.0) / 2.0) < _ONSET_TOL_BEATS
     )
     return quantized / len(events)
 
@@ -403,11 +408,21 @@ def _playability_penalty(
                 return score.voice
         return "RH" if event.pitch >= 60 else "LH"
 
-    by_onset: dict[float, list[NoteEvent]] = {}
-    for event in events:
-        by_onset.setdefault(round(event.onset_beats, 3), []).append(event)
+    # Group onsets within tolerance so small rolls count as one onset while
+    # clearly arpeggiated notes stay separate.
+    ordered = sorted(events, key=lambda e: e.onset_beats)
+    onset_groups: list[list[NoteEvent]] = []
+    for event in ordered:
+        if (
+            onset_groups
+            and event.onset_beats - onset_groups[-1][-1].onset_beats
+            <= _ONSET_TOL_BEATS + 1e-9
+        ):
+            onset_groups[-1].append(event)
+        else:
+            onset_groups.append([event])
     unplayable = 0
-    for onset_group in by_onset.values():
+    for onset_group in onset_groups:
         for hand in ("RH", "LH"):
             hand_notes = [e for e in onset_group if hand_for(e) == hand]
             if len(hand_notes) > 5:
