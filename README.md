@@ -21,9 +21,9 @@ tempo map and pedal points; audio warps to the same map, so both agree.
 ## Quickstart
 
 ```sh
-scherzo fetch-samples   # full-range 3-layer subset of the piano; --full for everything
-scherzo generate        # compose from data/seed/lulajze-jezuniu.mid, render data/renders/*.wav + *.mp3
-scherzo generate --seed 42 --bars 32
+task fetch-samples   # full-range 3-layer subset of the piano; --full for everything
+task generate        # compose from data/seed/lulajze-jezuniu.mid, render data/renders/*.wav + *.mp3
+task generate -- --seed 42 --bars 32
 ```
 
 Omitting `--seed` draws a random one and echoes it, so every piece is replayable.
