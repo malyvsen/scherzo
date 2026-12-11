@@ -1,20 +1,11 @@
-from pathlib import Path
-
 import numpy as np
 
-from scherzo.compose import compose
+from scherzo.compose import Piece
 from scherzo.score import phrase_spans
-from scherzo.seed import load_seed_theme
-
-FIXTURE = Path(__file__).parent / "fixtures" / "lullaby.mid"
 
 
-def _piece(seed: int = 11):
-    return compose(load_seed_theme(FIXTURE), seed=seed)
-
-
-def test_pedal_changes_align_with_harmonic_onsets() -> None:
-    piece = _piece()
+def test_pedal_changes_align_with_harmonic_onsets(lullaby_piece_11: Piece) -> None:
+    piece = lullaby_piece_11
     assert piece.pedal_points
     beats = piece.beats_per_bar
     spans = phrase_spans(piece.form, beats)
@@ -33,8 +24,8 @@ def test_pedal_changes_align_with_harmonic_onsets() -> None:
             assert round(point.onset_beats % beats, 6) == 0.0
 
 
-def test_fast_passages_change_pedal_more_often() -> None:
-    piece = _piece()
+def test_fast_passages_change_pedal_more_often(lullaby_piece_11: Piece) -> None:
+    piece = lullaby_piece_11
     beats = piece.beats_per_bar
     spans = phrase_spans(piece.form, beats)
     counts: dict[str, int] = {}
@@ -54,19 +45,18 @@ def test_fast_passages_change_pedal_more_often() -> None:
     assert fast_rate > 2.0 * slow_rate
 
 
-def test_pedal_drives_midi_not_section_sustain() -> None:
-
-    piece = _piece()
+def test_pedal_drives_midi_not_section_sustain(lullaby_piece_11: Piece) -> None:
+    piece = lullaby_piece_11
     assert piece.pedal_points
     # Performed sustain is selective now, not True almost everywhere.
     assert any(not e.sustain for e in piece.events)
     assert any(e.sustain for e in piece.events)
 
 
-def test_audio_peak_guard_holds() -> None:
+def test_audio_peak_guard_holds(lullaby_piece_11: Piece) -> None:
     from scherzo.render import NumpySampler
 
-    piece = _piece()
+    piece = lullaby_piece_11
     notes = {}
     from scherzo.samples import NOTE_ROOTS, root_midi
 
@@ -86,8 +76,8 @@ def test_audio_peak_guard_holds() -> None:
     assert float(np.max(np.abs(audio))) <= 1.0 + 1e-6
 
 
-def test_una_corda_only_as_return_pp_color() -> None:
-    piece = _piece()
+def test_una_corda_only_as_return_pp_color(lullaby_piece_11: Piece) -> None:
+    piece = lullaby_piece_11
     for event in piece.events:
         if event.una_corda:
             # Only return phrases may carry soft pedal now.

@@ -2,7 +2,7 @@ from pathlib import Path
 
 import numpy as np
 
-from scherzo.compose import compose
+from scherzo.compose import Piece, compose
 from scherzo.perform import apply_timing, build_tempo_map
 from scherzo.score import NoteEvent
 from scherzo.seed import load_seed_theme
@@ -45,11 +45,10 @@ def test_contrast_presses_forward() -> None:
     )
 
 
-def test_timing_offsets_are_smooth() -> None:
+def test_timing_offsets_are_smooth(lullaby_piece_11: Piece) -> None:
     import itertools
 
-    theme = load_seed_theme(FIXTURE)
-    piece = compose(theme, seed=11)
+    piece = lullaby_piece_11
     remaining = list(piece.score_notes)
     deltas: list[float] = []
     for performed in sorted(piece.events, key=lambda e: (e.onset_beats, e.pitch)):
@@ -104,11 +103,10 @@ def test_same_seed_rerenders_identically() -> None:
     assert first.tempo_map == second.tempo_map
 
 
-def test_melody_velocity_exceeds_accompaniment() -> None:
+def test_melody_velocity_exceeds_accompaniment(lullaby_piece_11: Piece) -> None:
     from scherzo.perform import apply_dynamics_and_articulation
 
-    theme = load_seed_theme(FIXTURE)
-    piece = compose(theme, seed=11)
+    piece = lullaby_piece_11
     # Re-voice the timed score to isolate the pianist's hierarchy.
     timed = tuple(
         NoteEvent(
@@ -130,9 +128,8 @@ def test_melody_velocity_exceeds_accompaniment() -> None:
     assert sum(melody) / len(melody) > sum(accompaniment) / len(accompaniment) + 3.0
 
 
-def test_downbeats_exceed_weak_beats() -> None:
-    theme = load_seed_theme(FIXTURE)
-    piece = compose(theme, seed=11)
+def test_downbeats_exceed_weak_beats(lullaby_piece_11: Piece) -> None:
+    piece = lullaby_piece_11
     beats = piece.beats_per_bar
     down = [
         e.velocity
@@ -148,20 +145,18 @@ def test_downbeats_exceed_weak_beats() -> None:
     assert sum(down) / len(down) > sum(weak) / len(weak)
 
 
-def test_dynamic_range_wider_but_peak_guarded() -> None:
-    theme = load_seed_theme(FIXTURE)
-    piece = compose(theme, seed=11)
+def test_dynamic_range_wider_but_peak_guarded(lullaby_piece_11: Piece) -> None:
+    piece = lullaby_piece_11
     velocities = [e.velocity for e in piece.events]
     assert max(velocities) <= 120
     assert min(velocities) >= 20
     assert max(velocities) - min(velocities) > 15
 
 
-def test_articulation_legato_vs_detached() -> None:
+def test_articulation_legato_vs_detached(lullaby_piece_11: Piece) -> None:
     from scherzo.score import phrase_spans
 
-    theme = load_seed_theme(FIXTURE)
-    piece = compose(theme, seed=11)
+    piece = lullaby_piece_11
     spans = phrase_spans(piece.form, piece.beats_per_bar)
 
     def phrase_of(onset: float) -> str:

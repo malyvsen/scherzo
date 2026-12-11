@@ -1,7 +1,7 @@
 from dataclasses import replace
 from pathlib import Path
 
-from scherzo.compose import compose
+from scherzo.compose import Piece
 from scherzo.critics import score_breakdown
 from scherzo.score import NoteEvent
 from scherzo.seed import load_seed_theme
@@ -37,9 +37,11 @@ def test_unplayable_stack_scores_below_rolled_equivalent() -> None:
     )
 
 
-def test_flat_velocity_scores_below_shaped() -> None:
-    theme = load_seed_theme(FIXTURE)
-    piece = compose(theme, seed=42)
+def test_flat_velocity_scores_below_shaped(
+    lullaby_piece_42: Piece, lullaby_theme
+) -> None:
+    theme = lullaby_theme
+    piece = lullaby_piece_42
     flat = tuple(replace(event, velocity=80) for event in piece.events)
     assert (
         score_breakdown(piece.events, theme)["total"]

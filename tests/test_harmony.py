@@ -1,7 +1,7 @@
 from collections import Counter
 from pathlib import Path
 
-from scherzo.compose import compose
+from scherzo.compose import Piece
 from scherzo.score import _cadence_degree
 from scherzo.seed import load_seed_theme
 
@@ -17,8 +17,8 @@ def _spans(piece):
     return spans
 
 
-def test_every_phrase_ends_on_labeled_cadence() -> None:
-    piece = compose(load_seed_theme(FIXTURE), seed=11)
+def test_every_phrase_ends_on_labeled_cadence(lullaby_piece_11: Piece) -> None:
+    piece = lullaby_piece_11
     beats = piece.beats_per_bar
     for start, end, name in _spans(piece):
         last_bar = int((end - 1e-9) // beats)
@@ -31,8 +31,8 @@ def test_every_phrase_ends_on_labeled_cadence() -> None:
         assert degrees == {_cadence_degree(name)}, (name, degrees)
 
 
-def test_bass_motion_is_mostly_stepwise() -> None:
-    piece = compose(load_seed_theme(FIXTURE), seed=11)
+def test_bass_motion_is_mostly_stepwise(lullaby_piece_11: Piece) -> None:
+    piece = lullaby_piece_11
     beats = piece.beats_per_bar
     total_bars = sum(bars for _, bars in piece.form)
     downbeats: list[int] = []
@@ -80,8 +80,8 @@ def test_develop_visits_non_tonic_and_return_resolves() -> None:
     assert return_notes[-1].degree == 0
 
 
-def test_bridges_prepare_contrast() -> None:
-    piece = compose(load_seed_theme(FIXTURE), seed=11)
+def test_bridges_prepare_contrast(lullaby_piece_11: Piece) -> None:
+    piece = lullaby_piece_11
     names = [name for name, _ in piece.form]
     assert "bridge" in names
     assert names.index("bridge") < names.index("contrast")

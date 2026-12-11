@@ -178,9 +178,10 @@ def test_different_seeds_diverge() -> None:
     assert compose(theme, seed=11).events != compose(theme, seed=12).events
 
 
-def test_piece_is_playable_and_roundtrips(tmp_path: Path) -> None:
-    theme = load_seed_theme(FIXTURE)
-    piece = compose(theme, seed=11)
+def test_piece_is_playable_and_roundtrips(
+    tmp_path: Path, lullaby_piece_11: Piece
+) -> None:
+    piece = lullaby_piece_11
     assert all(21 <= event.pitch <= 108 for event in piece.events)
     assert piece.score > float("-inf")
     assert duration_beats(piece) > 0
@@ -233,9 +234,11 @@ def test_latent_sampling_correlates_distant_choices() -> None:
     assert float(np.corrcoef(storms, tenderness)[0, 1]) < -0.2
 
 
-def test_scored_piece_beats_unrelated_line() -> None:
-    theme = load_seed_theme(FIXTURE)
-    piece = compose(theme, seed=42)
+def test_scored_piece_beats_unrelated_line(
+    lullaby_theme, lullaby_piece_42: Piece
+) -> None:
+    theme = lullaby_theme
+    piece = lullaby_piece_42
     unrelated = _degenerate_line([60 + (i % 12) for i in range(64)])
     assert (
         score_breakdown(piece.events, theme)["total"]
@@ -360,9 +363,11 @@ def test_param_move_preserves_piece_neighbourhood() -> None:
     assert _event_overlap(base, neighbour) > _event_overlap(base, independent)
 
 
-def test_degenerate_fixtures_score_below_composed() -> None:
-    theme = load_seed_theme(FIXTURE)
-    composed_total = score_breakdown(compose(theme, seed=42).events, theme)["total"]
+def test_degenerate_fixtures_score_below_composed(
+    lullaby_theme, lullaby_piece_42: Piece
+) -> None:
+    theme = lullaby_theme
+    composed_total = score_breakdown(lullaby_piece_42.events, theme)["total"]
     for name, fixture in (
         ("drone", _drone()),
         ("single-bigram", _single_bigram_line()),
@@ -558,9 +563,9 @@ def test_triple_meter_renders_three_beat_bars_with_signature(
     assert all(round(event.onset_beats % 3, 6) in grid for event in left_hand)
 
 
-def test_smooth_playability_penalty() -> None:
-    theme = load_seed_theme(FIXTURE)
-    piece = compose(theme, seed=42)
+def test_smooth_playability_penalty(lullaby_theme, lullaby_piece_42: Piece) -> None:
+    theme = lullaby_theme
+    piece = lullaby_piece_42
     base_total = score_breakdown(piece.events, theme)["total"]
     one_bad = tuple(
         replace(event, pitch=200) if i == 0 else event
@@ -574,9 +579,10 @@ def test_smooth_playability_penalty() -> None:
     assert all_total < one_total
 
 
-def test_constant_tempo_map_is_midi_byte_identical(tmp_path: Path) -> None:
-    theme = load_seed_theme(FIXTURE)
-    piece = compose(theme, seed=11)
+def test_constant_tempo_map_is_midi_byte_identical(
+    tmp_path: Path, lullaby_piece_11: Piece
+) -> None:
+    piece = lullaby_piece_11
     assert piece.tempo_map is not None
     assert not piece.tempo_map.is_constant()
     assert piece.score_notes
@@ -599,9 +605,8 @@ def test_constant_tempo_map_is_midi_byte_identical(tmp_path: Path) -> None:
     assert len(tempos) == 1
 
 
-def test_score_notes_carry_phrase_and_degree() -> None:
-    theme = load_seed_theme(FIXTURE)
-    piece = compose(theme, seed=11)
+def test_score_notes_carry_phrase_and_degree(lullaby_piece_11: Piece) -> None:
+    piece = lullaby_piece_11
     names = {name for name, _ in piece.form}
     assert {note.phrase for note in piece.score_notes} <= names
     assert all(note.degree in (0, 3, 4, 5, 2, 6) for note in piece.score_notes)
