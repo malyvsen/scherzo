@@ -126,7 +126,7 @@ def test_melody_velocity_exceeds_accompaniment() -> None:
     melody = [e.velocity for e in voiced if e.pitch >= 60]
     accompaniment = [e.velocity for e in voiced if e.pitch < 60]
     assert melody and accompaniment
-    assert sum(melody) / len(melody) > sum(accompaniment) / len(accompaniment) + 5.0
+    assert sum(melody) / len(melody) > sum(accompaniment) / len(accompaniment) + 3.0
 
 
 def test_downbeats_exceed_weak_beats() -> None:

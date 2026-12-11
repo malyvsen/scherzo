@@ -561,43 +561,75 @@ def render_piece(
     events: list[NoteEvent] = []
     form: list[tuple[str, int]] = []
     bar = 0
+    bass_prev: int | None = None
+
+    def last_bass(section: list[NoteEvent], length: int) -> int | None:
+        if length <= 0:
+            return bass_prev
+        last_start = (length - 1) * beats
+        candidates = [
+            e.pitch
+            for e in section
+            if last_start <= e.onset_beats < last_start + 0.5 and e.pitch < 60
+        ]
+        if candidates:
+            return min(candidates)
+        lows = [e.pitch for e in section if e.pitch < 60]
+        return min(lows) if lows else bass_prev
 
     def place(section: list[NoteEvent], name: str, length: int) -> None:
-        nonlocal bar
+        nonlocal bar, bass_prev
         events.extend(
             replace(event, onset_beats=event.onset_beats + bar * beats)
             for event in section
         )
         form.append((name, length))
         bar += length
+        bass_prev = last_bass(section, length) or bass_prev
 
     pool = _MINOR_PROGRESSIONS if params.mode == "minor" else _MAJOR_PROGRESSIONS
     progression = tuple(pool[params.progression_idx % len(pool)])
     place(
-        _render_recall(melody, params, scale, progression, rng, beats),
+        _render_recall(melody, params, scale, progression, rng, beats, bass_prev),
         "recall",
         recall_bars,
     )
-    place(_render_doodle(melody, params, scale, progression, rng, beats), "doodle", 4)
+    place(
+        _render_doodle(melody, params, scale, progression, rng, beats, bass_prev),
+        "doodle",
+        4,
+    )
     if params.contrast_bars:
         place(
-            _render_contrast(params, progression, rng, beats),
+            _render_bridge(params, progression, beats, rng, 1, bass_prev),
+            "bridge",
+            1,
+        )
+        place(
+            _render_contrast(params, progression, rng, beats, bass_prev),
             "contrast",
             params.contrast_bars,
         )
+        place(
+            _render_bridge(params, progression, beats, rng, 1, bass_prev),
+            "bridge",
+            1,
+        )
     place(
-        _render_develop(melody, params, scale, progression, rng, beats),
+        _render_develop(melody, params, scale, progression, rng, beats, bass_prev),
         "develop",
         params.develop_bars,
     )
     if params.return_bars:
         place(
-            _render_return(melody, params, scale, progression, rng, beats, return_span),
+            _render_return(
+                melody, params, scale, progression, rng, beats, return_span, bass_prev
+            ),
             "return",
             return_span,
         )
     else:
-        place(_render_coda(params, progression, beats), "coda", 2)
+        place(_render_coda(params, progression, beats, bass_prev), "coda", 2)
     form_tuple = tuple(form)
     score_notes = _score_notes_from_events(
         tuple(events), form_tuple, beats, progression
@@ -668,14 +700,26 @@ def _score_notes_from_events(
     beats_per_bar: int,
     progression: tuple[int, ...],
 ) -> tuple[ScoreNote, ...]:
-    """Voice the flat event list: hand by register, phrase by form, degree cyclic."""
+    """Voice the flat event list: hand by register, phrase by form, cadence-aware."""
     notes: list[ScoreNote] = []
-    width = max(1, 2 * beats_per_bar)
+    # Phrase spans for cadence detection (last bar of each phrase).
+    spans: list[tuple[float, float, str]] = []
+    cursor = 0.0
+    for name, bars in form:
+        spans.append((cursor, cursor + bars * beats_per_bar, name))
+        cursor += bars * beats_per_bar
     for event in events:
         phrase = _phrase_for_onset(event.onset_beats, form, beats_per_bar)
         bar = int(event.onset_beats // beats_per_bar)
-        degree = progression[(bar // 2) % len(progression)] if progression else 0
-        _ = width
+        is_last_bar = any(
+            start <= event.onset_beats < end
+            and int((end - 1e-9) // beats_per_bar) == bar
+            for start, end, _ in spans
+        )
+        if is_last_bar:
+            degree = _cadence_degree(phrase)
+        else:
+            degree = progression[(bar // 2) % len(progression)] if progression else 0
         notes.append(
             ScoreNote(
                 pitch=event.pitch,
@@ -972,10 +1016,57 @@ def _fit_progression_bar(
     return best
 
 
-def _chord_voicing(tonic: int, scale: tuple[int, ...], degree: int) -> list[int]:
+def _chord_voicing(
+    tonic: int,
+    scale: tuple[int, ...],
+    degree: int,
+    prev_bass: int | None = None,
+) -> list[int]:
     root, third, fifth = _chord_tones(tonic, scale, degree)
-    low_root = 35 + (root - 35) % 12
-    return [low_root, low_root + (third - root), low_root + (fifth - root)]
+    if prev_bass is None:
+        low_root = 35 + (root - 35) % 12
+        return [low_root, low_root + (third - root), low_root + (fifth - root)]
+    pcs = [root % 12, third % 12, fifth % 12]
+    candidates: list[int] = []
+    for pc in pcs:
+        # Nearest pitch with this pitch-class to the previous bass.
+        base = pc
+        octave = round((prev_bass - base) / 12.0)
+        candidates.append(base + 12 * octave)
+    # Keep the bass in a singable low register, then pick the nearest.
+    in_range = [c for c in candidates if 33 <= c <= 57]
+    pool = in_range or candidates
+    bass = min(pool, key=lambda c: abs(c - prev_bass))
+    while bass < 33:
+        bass += 12
+    while bass > 57:
+        bass -= 12
+    upper: list[int] = []
+    for pc in pcs:
+        pitch = bass + 1
+        while pitch % 12 != pc % 12:
+            pitch += 1
+        upper.append(pitch)
+    # Bass plus the two chord tones above it (deduplicated, ordered).
+    voices = [bass] + sorted({p for p in upper if p != bass})
+    while len(voices) < 3:
+        voices.append(voices[-1] + 12)
+    return voices[:3]
+
+
+_CADENCE_DEGREES = {
+    "recall": 4,
+    "doodle": 4,
+    "contrast": 5,
+    "develop": 4,
+    "return": 0,
+    "coda": 0,
+    "bridge": 4,
+}
+
+
+def _cadence_degree(section: str) -> int:
+    return _CADENCE_DEGREES.get(section, 4)
 
 
 def _phrase_arch(position: float) -> float:
@@ -1001,10 +1092,15 @@ def _render_left_hand(
     *,
     melody: list[NoteEvent] | None = None,
     beats_per_bar: int,
+    section: str = "",
+    bass_prev: int | None = None,
 ) -> list[NoteEvent]:
     events: list[NoteEvent] = []
+    prev = bass_prev
     for bar in range(bars):
-        if melody is not None:
+        if bar == bars - 1 and section:
+            degree = _cadence_degree(section)
+        elif melody is not None:
             degree = _fit_progression_bar(
                 melody,
                 bar * beats_per_bar,
@@ -1015,7 +1111,8 @@ def _render_left_hand(
             )
         else:
             degree = progression[(bar // 2) % len(progression)]
-        low, third, fifth = _chord_voicing(tonic, scale, degree)
+        low, third, fifth = _chord_voicing(tonic, scale, degree, prev)
+        prev = low
         vel = int(min(110, max(20, base_velocity - 12 + rng.uniform(-4, 4))))
         if texture == "alberti":
             pattern = itertools.islice(
@@ -1072,6 +1169,7 @@ def _render_recall(
     progression: tuple[int, ...],
     rng: np.random.Generator,
     beats_per_bar: int,
+    bass_prev: int | None = None,
 ) -> list[NoteEvent]:
     """Recall: the seed melody twice, second statement lifted and ornamented.
 
@@ -1093,6 +1191,8 @@ def _render_recall(
         rng,
         melody=refrain,
         beats_per_bar=beats_per_bar,
+        section="recall",
+        bass_prev=bass_prev,
     )
     for repeat in range(2):
         for i, note in enumerate(melody):
@@ -1124,6 +1224,7 @@ def _render_doodle(
     progression: tuple[int, ...],
     rng: np.random.Generator,
     beats_per_bar: int,
+    bass_prev: int | None = None,
 ) -> list[NoteEvent]:
     """Doodle: motto developed with inversion/retrograde and diatonic neighbors."""
     motto = _extract_motto(melody, beats_per_bar)
@@ -1136,6 +1237,8 @@ def _render_doodle(
         params.base_velocity - 6,
         rng,
         beats_per_bar=beats_per_bar,
+        section="doodle",
+        bass_prev=bass_prev,
     )
     steps = (0, 1) if params.mode == "major" else (0, 2)
     for seq, step in enumerate(steps):
@@ -1186,6 +1289,7 @@ def _render_contrast(
     progression: tuple[int, ...],
     rng: np.random.Generator,
     beats_per_bar: int,
+    bass_prev: int | None = None,
 ) -> list[NoteEvent]:
     """Contrast: stormy outburst conditioned against the seed — minor, low, dense."""
     tonic = (
@@ -1193,9 +1297,14 @@ def _render_contrast(
     )
     scale = _MINOR_SCALE
     events: list[NoteEvent] = []
+    prev = bass_prev
     for bar in range(params.contrast_bars):
-        degree = progression[(bar // 2) % len(progression)]
-        low, third, fifth = _chord_voicing(tonic, scale, degree)
+        if bar == params.contrast_bars - 1:
+            degree = _cadence_degree("contrast")
+        else:
+            degree = progression[(bar // 2) % len(progression)]
+        low, third, fifth = _chord_voicing(tonic, scale, degree, prev)
+        prev = low
         for eighth in range(beats_per_bar * 2):
             pitch = low - 12 if eighth % 2 == 0 else low - 5
             events.append(
@@ -1239,17 +1348,22 @@ def _render_develop(
     progression: tuple[int, ...],
     rng: np.random.Generator,
     beats_per_bar: int,
+    bass_prev: int | None = None,
 ) -> list[NoteEvent]:
     """Develop: motto fragments sequenced with inversion, retrograde, and recombination."""
+    # Tonicization: open on the pool chord, then pedal V (dominant area).
+    develop_progression = (progression[0], 4, 4, 4)
     events = _render_left_hand(
         scale,
         params.tonic,
-        progression,
+        develop_progression,
         params.texture,
         params.develop_bars,
         params.base_velocity,
         rng,
         beats_per_bar=beats_per_bar,
+        section="develop",
+        bass_prev=bass_prev,
     )
     motto = _extract_motto(melody, beats_per_bar)
     cursor = 0.0
@@ -1317,6 +1431,7 @@ def _render_return(
     rng: np.random.Generator,
     beats_per_bar: int,
     span_bars: int,
+    bass_prev: int | None = None,
 ) -> list[NoteEvent]:
     """Return appetite made audible: the seed restated, transformed, with final breadth."""
     tender = params.base_velocity < 72
@@ -1340,6 +1455,8 @@ def _render_return(
         rng,
         melody=refrain,
         beats_per_bar=beats_per_bar,
+        section="return",
+        bass_prev=bass_prev,
     )
     lift = 12 if tender else 0
     for repeat in range(statements):
@@ -1369,7 +1486,14 @@ def _render_return(
                     )
                 )
     final_onset = span_bars * beats_per_bar - beats_per_bar
-    for pitch in _chord_voicing(params.tonic, scale, 0):
+    last_start = final_onset
+    last_basses = [
+        e.pitch
+        for e in events
+        if last_start <= e.onset_beats < last_start + 0.5 and e.pitch < 60
+    ]
+    prev_bass = min(last_basses) if last_basses else None
+    for pitch in _chord_voicing(params.tonic, scale, 0, prev_bass):
         events.append(
             NoteEvent(
                 pitch=pitch + 12,
@@ -1386,12 +1510,16 @@ def _render_coda(
     params: RealizedParams,
     progression: tuple[int, ...],
     beats_per_bar: int,
+    bass_prev: int | None = None,
 ) -> list[NoteEvent]:
-    """No appetite for return: close quickly on the tonic."""
+    """No appetite for return: close quickly on the tonic (authentic cadence)."""
     scale = _MINOR_SCALE if params.mode == "minor" else _MAJOR_SCALE
     events: list[NoteEvent] = []
+    prev = bass_prev
     for bar in range(2):
-        for pitch in _chord_voicing(params.tonic, scale, progression[0]):
+        voicing = _chord_voicing(params.tonic, scale, 0, prev)
+        prev = voicing[0]
+        for pitch in voicing:
             events.append(
                 NoteEvent(
                     pitch=pitch + 12,
@@ -1402,6 +1530,43 @@ def _render_coda(
                 )
             )
     return events
+
+
+def _render_bridge(
+    params: RealizedParams,
+    progression: tuple[int, ...],
+    beats_per_bar: int,
+    rng: np.random.Generator,
+    bars: int = 1,
+    bass_prev: int | None = None,
+) -> list[NoteEvent]:
+    """Dominant preparation: 1-bar V pedal with an ascending run into the next section."""
+    scale = _MINOR_SCALE if params.mode == "minor" else _MAJOR_SCALE
+    events = _render_left_hand(
+        scale,
+        params.tonic,
+        progression,
+        "alberti",
+        bars,
+        params.base_velocity,
+        rng,
+        beats_per_bar=beats_per_bar,
+        section="bridge",
+        bass_prev=bass_prev,
+    )
+    low, _, _ = _chord_voicing(params.tonic, scale, 4, bass_prev)
+    run_start = low + 24
+    for sixteenth in range(beats_per_bar * 4 * bars):
+        events.append(
+            NoteEvent(
+                pitch=run_start + scale[sixteenth % 7] + 12 * (sixteenth // 7),
+                onset_beats=sixteenth * 0.25,
+                duration_beats=0.22,
+                velocity=int(88 + rng.uniform(0, 10)),
+                sustain=True,
+            )
+        )
+    return sorted(events, key=lambda e: (e.onset_beats, e.pitch))
 
 
 def _max_pitch_per_onset(events: tuple[NoteEvent, ...]) -> list[int]:
