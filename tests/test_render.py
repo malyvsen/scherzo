@@ -162,3 +162,18 @@ def test_render_progress_callback_reports_per_note() -> None:
     assert [done for done, _ in seen] == [1, 2, 3]
     audio_without = _sampler().render_events(events, 60.0)
     assert np.array_equal(audio_with, audio_without)
+
+
+def test_constant_tempo_map_audio_identical() -> None:
+    from scherzo.compose import TempoMap
+
+    events = (
+        NoteEvent(pitch=60, onset_beats=0.0, duration_beats=1.0, velocity=80),
+        NoteEvent(pitch=61, onset_beats=1.0, duration_beats=2.0, velocity=80),
+    )
+    sampler = _sampler()
+    plain = sampler.render_events(events, 60.0)
+    mapped = sampler.render_events(
+        events, 60.0, tempo_map=TempoMap.constant(60.0), pedal_points=()
+    )
+    assert np.array_equal(plain, mapped)

@@ -14,6 +14,7 @@ import logging
 import math
 from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Literal
 
 import mido
 import numpy as np
@@ -57,6 +58,127 @@ class NoteEvent:
     una_corda: bool = False
 
 
+Voice = Literal["RH", "LH"]
+
+
+@dataclass(frozen=True)
+class ScoreNote:
+    """Composer's voiced score event: fixed pitch/rhythm plus voice and function."""
+
+    pitch: int
+    onset_beats: float
+    duration_beats: float
+    velocity: int
+    voice: Voice
+    phrase: str  # section name owning the onset ("recall", "doodle", ...)
+    degree: int  # fitted progression degree for the bar
+    sustain: bool = False
+    una_corda: bool = False
+
+
+@dataclass(frozen=True)
+class TempoMap:
+    """Monotonic beat-to-bpm points; constant single-point maps sound as today."""
+
+    points: tuple[tuple[float, float], ...]
+
+    def __post_init__(self) -> None:
+        for (first_beat, first_bpm), (second_beat, second_bpm) in itertools.pairwise(
+            self.points
+        ):
+            if second_beat < first_beat:
+                raise ValueError("tempo map beats must be non-decreasing")
+            if first_bpm <= 0 or second_bpm <= 0:
+                raise ValueError("tempo map bpms must be positive")
+        if self.points and self.points[0][1] <= 0:
+            raise ValueError("tempo map bpms must be positive")
+
+    @staticmethod
+    def constant(bpm: float) -> TempoMap:
+        return TempoMap(points=((0.0, float(bpm)),))
+
+    def is_constant(self) -> bool:
+        return len(self.points) <= 1 or all(
+            bpm == self.points[0][1] for _, bpm in self.points
+        )
+
+    def bpm_at(self, beat: float) -> float:
+        if not self.points:
+            raise ValueError("empty tempo map")
+        if len(self.points) == 1:
+            return self.points[0][1]
+        if beat <= self.points[0][0]:
+            return self.points[0][1]
+        for (left_beat, left_bpm), (right_beat, right_bpm) in itertools.pairwise(
+            self.points
+        ):
+            if beat <= right_beat:
+                span = right_beat - left_beat
+                if span <= 0:
+                    return right_bpm
+                weight = (beat - left_beat) / span
+                return left_bpm + weight * (right_bpm - left_bpm)
+        return self.points[-1][1]
+
+    def seconds_at(self, beat: float) -> float:
+        """Beat-to-seconds via slowness integration; exact for constant maps."""
+        if not self.points:
+            raise ValueError("empty tempo map")
+        if self.is_constant():
+            bpm = self.points[0][1]
+            beat_seconds = 60.0 / bpm
+            return beat * beat_seconds
+        origin = self.points[0][0]
+        total = 0.0
+        cursor = origin
+        cursor_slowness = 60.0 / self.bpm_at(cursor)
+        target = beat
+        for point_beat, _ in self.points[1:]:
+            if point_beat <= cursor:
+                continue
+            segment_end = min(point_beat, target)
+            if segment_end > cursor:
+                end_slowness = 60.0 / self.bpm_at(segment_end)
+                total += (segment_end - cursor) * (cursor_slowness + end_slowness) / 2.0
+                cursor, cursor_slowness = segment_end, end_slowness
+            if segment_end >= target:
+                break
+        if target > cursor:
+            end_slowness = 60.0 / self.bpm_at(target)
+            total += (target - cursor) * (cursor_slowness + end_slowness) / 2.0
+        if target < origin:
+            return -self._seconds_between(target, origin)
+        return total
+
+    def _seconds_between(self, start: float, end: float) -> float:
+        return self.seconds_at(end) - self.seconds_at(start)
+
+    def seconds_between(self, start: float, end: float) -> float:
+        if end < start:
+            raise ValueError("end must not precede start")
+        if self.is_constant():
+            bpm = self.points[0][1]
+            beat_seconds = 60.0 / bpm
+            return (end - start) * beat_seconds
+        return self.seconds_at(end) - self.seconds_at(start)
+
+
+@dataclass(frozen=True)
+class PedalPoint:
+    onset_beats: float
+    value: int  # 0-127, 127 = full down
+
+
+@dataclass(frozen=True)
+class Performance:
+    """Pianist output: fixed score plus shaping (tempo map, pedal, offsets)."""
+
+    score_notes: tuple[ScoreNote, ...]
+    events: tuple[NoteEvent, ...]
+    tempo_map: TempoMap
+    pedal_points: tuple[PedalPoint, ...]
+
+
 @dataclass(frozen=True)
 class GlobalLatent:
     """Jointly sampled character: distant decisions correlate through these."""
@@ -91,6 +213,22 @@ class Piece:
     latents: GlobalLatent
     score: float
     beats_per_bar: int  # theme meter: 3 for triple carols, else 4
+    score_notes: tuple[ScoreNote, ...] = ()
+    tempo_map: TempoMap | None = None
+    pedal_points: tuple[PedalPoint, ...] = ()
+
+    def effective_tempo_map(self) -> TempoMap:
+        if self.tempo_map is not None:
+            return self.tempo_map
+        return TempoMap.constant(self.tempo_bpm)
+
+    def performance(self) -> Performance:
+        return Performance(
+            score_notes=self.score_notes,
+            events=self.events,
+            tempo_map=self.effective_tempo_map(),
+            pedal_points=self.pedal_points,
+        )
 
 
 def compose(
@@ -103,9 +241,13 @@ def compose(
 ) -> Piece:
     """Grow a piece from a seed theme; identical seeds give identical pieces.
 
-    True hill-climb over an internal genome of ``(params, render_seed)``: every
-    proposal jitters the current best, and winners become the next base. The
-    outer RNG drives move choice only; each candidate renders from its own
+    Composer then pianist under one seed: each candidate renders a voiced
+    score from its ``render_seed`` stream, then the pianist shapes that fixed
+    score (tempo map, offsets, pedal) from a fork drawn at the end of the same
+    stream — successive draws, never a second user seed. True hill-climb over
+    an internal genome of ``(params, render_seed)``: every proposal jitters
+    the current best, and winners become the next base. The outer RNG drives
+    move choice only; each candidate renders from its own
     ``np.random.default_rng(render_seed)`` stream. Param-moves (~4:1) keep the
     render seed to isolate the param change (common random numbers) while
     realization-moves keep params and draw a fresh render seed.
@@ -153,15 +295,25 @@ def write_midi(piece: Piece, path: str | Path) -> None:
     mid = mido.MidiFile(type=1, ticks_per_beat=ticks)
     meta = mido.MidiTrack()
     mid.tracks.append(meta)
-    meta.append(
-        mido.MetaMessage("set_tempo", tempo=mido.bpm2tempo(piece.tempo_bpm), time=0)
-    )
+    tempo_map = piece.effective_tempo_map()
+    points = tempo_map.points if tempo_map.points else ((0.0, piece.tempo_bpm),)
+    first_beat, first_bpm = points[0]
+    meta.append(mido.MetaMessage("set_tempo", tempo=mido.bpm2tempo(first_bpm), time=0))
     meta.append(
         mido.MetaMessage(
             "time_signature", numerator=piece.beats_per_bar, denominator=4, time=0
         )
     )
     meta.append(mido.MetaMessage("key_signature", key=tonic_name(piece.tonic), time=0))
+    last_meta_tick = round(first_beat * ticks)
+    for beat, bpm in points[1:]:
+        tick = round(beat * ticks)
+        meta.append(
+            mido.MetaMessage(
+                "set_tempo", tempo=mido.bpm2tempo(bpm), time=tick - last_meta_tick
+            )
+        )
+        last_meta_tick = tick
     piano = mido.MidiTrack()
     mid.tracks.append(piano)
     piano.append(mido.Message("program_change", program=0, time=0))
@@ -169,10 +321,20 @@ def write_midi(piece: Piece, path: str | Path) -> None:
     ordered = sorted(piece.events, key=lambda e: (e.onset_beats, e.pitch))
     stream: list[tuple[int, int, mido.Message]] = []
     sustain_on, una_on = False, False
+    if piece.pedal_points:
+        for point in sorted(piece.pedal_points, key=lambda p: p.onset_beats):
+            stream.append(
+                (
+                    round(point.onset_beats * ticks),
+                    1,
+                    mido.Message("control_change", control=64, value=point.value),
+                )
+            )
+        sustain_on = False
     for event in ordered:
         start = round(event.onset_beats * ticks)
         end = start + max(1, round(event.duration_beats * ticks))
-        if event.sustain != sustain_on:
+        if not piece.pedal_points and event.sustain != sustain_on:
             stream.append(
                 (
                     start,
@@ -445,6 +607,15 @@ def render_piece(
     else:
         place(_render_coda(params, progression, beats), "coda", 2)
     score = score_breakdown(tuple(events), seed_theme)["total"]
+    # Pianist fork: successive draw from the same single-seed stream, taken
+    # after the score so the constant-map step stays byte-identical. Later
+    # steps shape timing/dynamics/pedal from this fork.
+    _pianist_seed = int(rng.integers(0, 2**63))
+    _ = np.random.default_rng(_pianist_seed)
+    tempo_map = TempoMap.constant(params.tempo_bpm)
+    score_notes = _score_notes_from_events(
+        tuple(events), tuple(form), beats, progression
+    )
     return Piece(
         events=tuple(events),
         tempo_bpm=params.tempo_bpm,
@@ -454,7 +625,65 @@ def render_piece(
         latents=latents,
         score=score,
         beats_per_bar=beats,
+        score_notes=score_notes,
+        tempo_map=tempo_map,
+        pedal_points=(),
     )
+
+
+def _split_render_streams(
+    rng: np.random.Generator,
+) -> tuple[np.random.Generator, np.random.Generator]:
+    """Split one render stream into composer then pianist sub-streams."""
+    composer_seed = int(rng.integers(0, 2**63))
+    pianist_seed = int(rng.integers(0, 2**63))
+    return (np.random.default_rng(composer_seed), np.random.default_rng(pianist_seed))
+
+
+def _voice_for_pitch(pitch: int) -> Voice:
+    return "RH" if pitch >= 60 else "LH"
+
+
+def _phrase_for_onset(
+    onset_beats: float, form: tuple[tuple[str, int], ...], beats_per_bar: int
+) -> str:
+    cursor = 0.0
+    for name, bars in form:
+        end = cursor + bars * beats_per_bar
+        if onset_beats < end:
+            return name
+        cursor = end
+    return form[-1][0] if form else ""
+
+
+def _score_notes_from_events(
+    events: tuple[NoteEvent, ...],
+    form: tuple[tuple[str, int], ...],
+    beats_per_bar: int,
+    progression: tuple[int, ...],
+) -> tuple[ScoreNote, ...]:
+    """Voice the flat event list: hand by register, phrase by form, degree cyclic."""
+    notes: list[ScoreNote] = []
+    width = max(1, 2 * beats_per_bar)
+    for event in events:
+        phrase = _phrase_for_onset(event.onset_beats, form, beats_per_bar)
+        bar = int(event.onset_beats // beats_per_bar)
+        degree = progression[(bar // 2) % len(progression)] if progression else 0
+        _ = width
+        notes.append(
+            ScoreNote(
+                pitch=event.pitch,
+                onset_beats=event.onset_beats,
+                duration_beats=event.duration_beats,
+                velocity=event.velocity,
+                voice=_voice_for_pitch(event.pitch),
+                phrase=phrase,
+                degree=degree,
+                sustain=event.sustain,
+                una_corda=event.una_corda,
+            )
+        )
+    return tuple(notes)
 
 
 def _statement_bars(seed_theme: SeedTheme) -> int:

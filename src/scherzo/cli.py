@@ -62,7 +62,13 @@ def generate(
     )
     print(f"rendering {len(piece.events)} notes…", file=sys.stderr)
     bar = ProgressBar()
-    audio = sampler.render_events(piece.events, piece.tempo_bpm, on_progress=bar.update)
+    audio = sampler.render_events(
+        piece.events,
+        piece.tempo_bpm,
+        tempo_map=piece.effective_tempo_map(),
+        pedal_points=piece.pedal_points or None,
+        on_progress=bar.update,
+    )
     bar.close()
     print("writing…", file=sys.stderr)
     wav = write_audio(stem.with_suffix(".wav"), audio, sampler.sample_rate)

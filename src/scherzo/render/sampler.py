@@ -11,7 +11,7 @@ import numpy as np
 import samplerate  # type: ignore
 import soundfile as sf
 
-from scherzo.compose import NoteEvent
+from scherzo.compose import NoteEvent, PedalPoint, TempoMap
 from scherzo.samples import (
     nearest_root,
     note_sample_name,
@@ -42,6 +42,8 @@ class Renderer(Protocol):
         events: Sequence[NoteEvent],
         tempo_bpm: float,
         *,
+        tempo_map: TempoMap | None = None,
+        pedal_points: Sequence[PedalPoint] | None = None,
         on_progress: Callable[[int, int], None] | None = None,
     ) -> np.ndarray: ...
 
@@ -116,10 +118,68 @@ class NumpySampler(Renderer):
         events: Sequence[NoteEvent],
         tempo_bpm: float,
         *,
+        tempo_map: TempoMap | None = None,
+        pedal_points: Sequence[PedalPoint] | None = None,
         on_progress: Callable[[int, int], None] | None = None,
     ) -> np.ndarray:
-        """Mix every note; sustain rings, damped notes fade, pedal adds wash and noise."""
-        beat = 60.0 / tempo_bpm
+        """Mix every note; sustain rings, damped notes fade, pedal adds wash and noise.
+
+        A constant (or absent) tempo map follows the legacy beats-to-seconds
+        path sample-identically; a varying map interpolates via the map so
+        MIDI and audio agree.
+        """
+        use_map = tempo_map is not None and not tempo_map.is_constant()
+        if not use_map:
+            resolved_bpm = tempo_bpm
+            if tempo_map is not None and tempo_map.points:
+                resolved_bpm = tempo_map.points[0][1]
+            beat = 60.0 / resolved_bpm
+            return self._render_constant(
+                events, beat, pedal_points=pedal_points, on_progress=on_progress
+            )
+        assert tempo_map is not None
+        ordered = sorted(events, key=lambda e: (e.onset_beats, e.pitch))
+        total_notes = len(ordered)
+        end_beats = max(
+            (event.onset_beats + event.duration_beats for event in ordered),
+            default=0.0,
+        )
+        duration_seconds = tempo_map.seconds_at(end_beats) + _TAIL_SECONDS
+        mix = np.zeros(int(duration_seconds * self.sample_rate) + 1, dtype=np.float64)
+        sustained = np.zeros_like(mix)
+        for done, event in enumerate(ordered, start=1):
+            start = int(tempo_map.seconds_at(event.onset_beats) * self.sample_rate)
+            hold = tempo_map.seconds_between(
+                event.onset_beats, event.onset_beats + event.duration_beats
+            )
+            effective_beat = (
+                hold / event.duration_beats
+                if event.duration_beats > 0
+                else 60.0 / tempo_bpm
+            )
+            voice = self._voice(event, effective_beat)
+            end = min(len(mix), start + len(voice))
+            mix[start:end] += voice[: end - start]
+            if event.sustain:
+                end = min(len(sustained), start + len(voice))
+                sustained[start:end] += voice[: end - start]
+            if on_progress is not None:
+                on_progress(done, total_notes)
+        self._mix_pedal_noises(mix, ordered, tempo_map, pedal_points)
+        mix += _boxcar(sustained, int(0.05 * self.sample_rate)) * _WASH_GAIN
+        peak = float(np.max(np.abs(mix))) if mix.size else 0.0
+        if peak > 0:
+            mix /= peak
+        return mix.astype(np.float32)
+
+    def _render_constant(
+        self,
+        events: Sequence[NoteEvent],
+        beat: float,
+        *,
+        pedal_points: Sequence[PedalPoint] | None = None,
+        on_progress: Callable[[int, int], None] | None = None,
+    ) -> np.ndarray:
         ordered = sorted(events, key=lambda e: (e.onset_beats, e.pitch))
         total_notes = len(ordered)
         duration_seconds = (
@@ -142,25 +202,72 @@ class NumpySampler(Renderer):
                 sustained[start:end] += voice[: end - start]
             if on_progress is not None:
                 on_progress(done, total_notes)
-        for edge_start, edge_end in _merge_spans(
-            (event.onset_beats, event.onset_beats + event.duration_beats + 0.5)
-            for event in ordered
-            if event.sustain
-        ):
-            self._mix_noise(
-                mix,
-                "pedalD1.ogg",
-                int(edge_start * beat * self.sample_rate),
-                _PEDAL_GAIN,
-            )
-            self._mix_noise(
-                mix, "pedalU1.ogg", int(edge_end * beat * self.sample_rate), _PEDAL_GAIN
-            )
+        if pedal_points:
+            for edge_start, edge_end in _pedal_intervals_from_points(pedal_points):
+                self._mix_noise(
+                    mix,
+                    "pedalD1.ogg",
+                    int(edge_start * beat * self.sample_rate),
+                    _PEDAL_GAIN,
+                )
+                self._mix_noise(
+                    mix,
+                    "pedalU1.ogg",
+                    int(edge_end * beat * self.sample_rate),
+                    _PEDAL_GAIN,
+                )
+        else:
+            for edge_start, edge_end in _merge_spans(
+                (event.onset_beats, event.onset_beats + event.duration_beats + 0.5)
+                for event in ordered
+                if event.sustain
+            ):
+                self._mix_noise(
+                    mix,
+                    "pedalD1.ogg",
+                    int(edge_start * beat * self.sample_rate),
+                    _PEDAL_GAIN,
+                )
+                self._mix_noise(
+                    mix,
+                    "pedalU1.ogg",
+                    int(edge_end * beat * self.sample_rate),
+                    _PEDAL_GAIN,
+                )
         mix += _boxcar(sustained, int(0.05 * self.sample_rate)) * _WASH_GAIN
         peak = float(np.max(np.abs(mix))) if mix.size else 0.0
         if peak > 0:
             mix /= peak
         return mix.astype(np.float32)
+
+    def _mix_pedal_noises(
+        self,
+        mix: np.ndarray,
+        ordered: list[NoteEvent],
+        tempo_map: TempoMap,
+        pedal_points: Sequence[PedalPoint] | None,
+    ) -> None:
+        if pedal_points:
+            spans = _pedal_intervals_from_points(pedal_points)
+        else:
+            spans = _merge_spans(
+                (event.onset_beats, event.onset_beats + event.duration_beats + 0.5)
+                for event in ordered
+                if event.sustain
+            )
+        for edge_start, edge_end in spans:
+            self._mix_noise(
+                mix,
+                "pedalD1.ogg",
+                int(tempo_map.seconds_at(edge_start) * self.sample_rate),
+                _PEDAL_GAIN,
+            )
+            self._mix_noise(
+                mix,
+                "pedalU1.ogg",
+                int(tempo_map.seconds_at(edge_end) * self.sample_rate),
+                _PEDAL_GAIN,
+            )
 
     def _voice(self, event: NoteEvent, seconds_per_beat: float) -> np.ndarray:
         root = nearest_root(event.pitch)
@@ -270,6 +377,24 @@ def _merge_spans(
         else:
             merged.append([start, end])
     return [(start, end) for start, end in merged]
+
+
+def _pedal_intervals_from_points(
+    points: Sequence[PedalPoint],
+) -> list[tuple[float, float]]:
+    """Down (>64) to up (<=64) intervals; trailing down extends 0.5 beats."""
+    ordered = sorted(points, key=lambda p: p.onset_beats)
+    intervals: list[tuple[float, float]] = []
+    down_at: float | None = None
+    for point in ordered:
+        if point.value > 64 and down_at is None:
+            down_at = point.onset_beats
+        elif point.value <= 64 and down_at is not None:
+            intervals.append((down_at, point.onset_beats))
+            down_at = None
+    if down_at is not None and ordered:
+        intervals.append((down_at, ordered[-1].onset_beats + 0.5))
+    return intervals
 
 
 def _boxcar(signal: np.ndarray, width: int) -> np.ndarray:

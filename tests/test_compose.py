@@ -572,3 +572,46 @@ def test_smooth_playability_penalty() -> None:
     assert one_total > float("-inf") and all_total > float("-inf")
     assert one_total < base_total
     assert all_total < one_total
+
+
+def test_constant_tempo_map_is_midi_byte_identical(tmp_path: Path) -> None:
+    theme = load_seed_theme(FIXTURE)
+    piece = compose(theme, seed=11)
+    assert piece.tempo_map is not None
+    assert piece.tempo_map.is_constant()
+    assert piece.score_notes
+    assert len(piece.score_notes) == len(piece.events)
+    assert {note.voice for note in piece.score_notes} == {"RH", "LH"}
+    plain = replace(piece, tempo_map=None, score_notes=(), pedal_points=())
+    first, second = tmp_path / "map.mid", tmp_path / "plain.mid"
+    write_midi(piece, first)
+    write_midi(plain, second)
+    assert first.read_bytes() == second.read_bytes()
+    tempos = [
+        msg.tempo
+        for track in mido.MidiFile(first).tracks
+        for msg in track
+        if msg.type == "set_tempo"
+    ]
+    assert len(tempos) == 1
+
+
+def test_score_notes_carry_phrase_and_degree() -> None:
+    theme = load_seed_theme(FIXTURE)
+    piece = compose(theme, seed=11)
+    names = {name for name, _ in piece.form}
+    assert {note.phrase for note in piece.score_notes} <= names
+    assert all(note.degree in (0, 3, 4, 5, 2, 6) for note in piece.score_notes)
+    for score_note, event in zip(piece.score_notes, piece.events, strict=True):
+        assert score_note.pitch == event.pitch
+        assert score_note.onset_beats == event.onset_beats
+        assert score_note.voice == ("RH" if event.pitch >= 60 else "LH")
+
+
+def test_split_streams_are_deterministic_single_seed() -> None:
+    from scherzo.compose import _split_render_streams
+
+    first_a, second_a = _split_render_streams(np.random.default_rng(99))
+    first_b, second_b = _split_render_streams(np.random.default_rng(99))
+    assert first_a.integers(0, 2**63) == first_b.integers(0, 2**63)
+    assert second_a.integers(0, 2**63) == second_b.integers(0, 2**63)
