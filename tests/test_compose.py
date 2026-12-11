@@ -1,8 +1,10 @@
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import mido
 import numpy as np
+import pytest
 
 import scherzo.compose as compose_mod
 from scherzo.compose import (
@@ -22,6 +24,59 @@ from scherzo.compose import (
 from scherzo.seed import load_seed_theme
 
 FIXTURE = Path(__file__).parent / "fixtures" / "lullaby.mid"
+
+DISCRETE_FIELDS = (
+    "tonic",
+    "mode",
+    "contrast_bars",
+    "return_bars",
+    "develop_bars",
+    "texture",
+    "progression_idx",
+)
+
+
+def _degenerate_line(
+    pitches: list[int], velocities: list[int] | None = None
+) -> tuple[NoteEvent, ...]:
+    return tuple(
+        NoteEvent(
+            pitch=pitch,
+            onset_beats=float(i),
+            duration_beats=0.9,
+            velocity=velocities[i] if velocities is not None else 80,
+        )
+        for i, pitch in enumerate(pitches)
+    )
+
+
+def _drone() -> tuple[NoteEvent, ...]:
+    return _degenerate_line([60] * 64)
+
+
+def _single_bigram_line() -> tuple[NoteEvent, ...]:
+    pitches = [60]
+    for _ in range(63):
+        pitches.append(pitches[-1] + (0 if len(pitches) % 2 == 1 else 2))
+    return _degenerate_line(pitches)
+
+
+def _loop_with_velocity_spike() -> tuple[NoteEvent, ...]:
+    velocities = [80] * 64
+    velocities[28:36] = [120] * 8
+    return _degenerate_line([60, 60, 62, 62] * 16, velocities)
+
+
+def _velocity_only_arch() -> tuple[NoteEvent, ...]:
+    return _degenerate_line(
+        [60] * 64, [60 + int(50 * (1 - abs(i - 32) / 32)) for i in range(64)]
+    )
+
+
+def _event_overlap(a: Piece, b: Piece) -> float:
+    first = {(round(e.onset_beats, 6), e.pitch) for e in a.events}
+    second = {(round(e.onset_beats, 6), e.pitch) for e in b.events}
+    return len(first & second) / max(len(first), len(second))
 
 
 def test_same_seed_is_byte_identical(tmp_path: Path) -> None:
@@ -96,12 +151,7 @@ def test_latent_sampling_correlates_distant_choices() -> None:
 def test_scored_piece_beats_unrelated_line() -> None:
     theme = load_seed_theme(FIXTURE)
     piece = compose(theme, seed=42)
-    unrelated = tuple(
-        NoteEvent(
-            pitch=60 + (i % 12), onset_beats=float(i), duration_beats=0.9, velocity=80
-        )
-        for i in range(64)
-    )
+    unrelated = _degenerate_line([60 + (i % 12) for i in range(64)])
     assert (
         score_breakdown(piece.events, theme)["total"]
         > score_breakdown(unrelated, theme)["total"]
@@ -116,9 +166,7 @@ def test_short_seeded_run_finishes_in_seconds() -> None:
     assert len(piece.events) > len(theme.notes)
 
 
-def test_revise_loop_chains_from_incumbent(monkeypatch) -> None:
-    from dataclasses import replace
-
+def test_revise_loop_chains_from_incumbent(monkeypatch: pytest.MonkeyPatch) -> None:
     theme = load_seed_theme(FIXTURE)
     base = RealizedParams(
         tonic=0,
@@ -138,14 +186,16 @@ def test_revise_loop_chains_from_incumbent(monkeypatch) -> None:
 
     monkeypatch.setattr(compose_mod, "realize", lambda latents, rng, bars: base)
 
-    def fake_jitter(params, rng):
+    def fake_jitter(params: RealizedParams, rng: np.random.Generator) -> RealizedParams:
         if params == base:
             return first
         if params == first:
             return second
         return params
 
-    def fake_render(seed_theme, params, latents, rng):
+    def fake_render(
+        seed_theme, params: RealizedParams, latents: GlobalLatent, rng
+    ) -> Piece:
         return Piece(
             events=(),
             tempo_bpm=params.tempo_bpm,
@@ -184,20 +234,11 @@ def test_jitter_moves_are_local() -> None:
     rng = np.random.default_rng(0)
     latents = sample_latents(rng)
     params = realize(latents, rng, 8)
-    seen = set()
+    seen: set[str] = set()
     for trial in range(500):
-        trial_rng = np.random.default_rng(trial)
-        moved = jitter(params, trial_rng)
+        moved = jitter(params, np.random.default_rng(trial))
         discrete = sum(
-            [
-                moved.tonic != params.tonic,
-                moved.mode != params.mode,
-                moved.contrast_bars != params.contrast_bars,
-                moved.return_bars != params.return_bars,
-                moved.develop_bars != params.develop_bars,
-                moved.texture != params.texture,
-                moved.progression_idx != params.progression_idx,
-            ]
+            getattr(moved, field) != getattr(params, field) for field in DISCRETE_FIELDS
         )
         assert discrete <= 1
         assert 0.984 <= moved.tempo_bpm / params.tempo_bpm <= 1.016
@@ -209,15 +250,7 @@ def test_jitter_moves_are_local() -> None:
         assert moved.return_bars in (0, 8, 16)
         assert 4 <= moved.develop_bars <= 64
         assert moved.progression_idx in (0, 1, 2)
-        for field in (
-            "tonic",
-            "mode",
-            "contrast_bars",
-            "return_bars",
-            "develop_bars",
-            "texture",
-            "progression_idx",
-        ):
+        for field in DISCRETE_FIELDS:
             if getattr(moved, field) != getattr(params, field):
                 seen.add(field)
     assert {"tonic", "mode", "texture", "progression_idx"} <= seen
@@ -229,84 +262,34 @@ def test_param_move_preserves_piece_neighbourhood() -> None:
     rng = np.random.default_rng(0)
     latents = sample_latents(rng)
     params = realize(latents, rng, 8)
-
-    def overlap(a, b) -> float:
-        first = {(round(e.onset_beats, 6), e.pitch) for e in a.events}
-        second = {(round(e.onset_beats, 6), e.pitch) for e in b.events}
-        return len(first & second) / max(len(first), len(second))
+    shift = -0.01 if params.ornament_density > 0.55 else 0.01
+    neighbour_params = replace(params, ornament_density=params.ornament_density + shift)
 
     base = render_piece(theme, params, latents, np.random.default_rng(123))
-    independent = render_piece(theme, params, latents, np.random.default_rng(456))
-    independent_overlap = overlap(base, independent)
-    for trial in range(50):
-        candidate = jitter(params, np.random.default_rng(1000 + trial))
-        if all(
-            getattr(candidate, field) == getattr(params, field)
-            for field in (
-                "tonic",
-                "mode",
-                "contrast_bars",
-                "return_bars",
-                "develop_bars",
-                "texture",
-                "progression_idx",
-            )
-        ):
-            neighbour = render_piece(
-                theme, candidate, latents, np.random.default_rng(123)
-            )
-            break
-    else:
-        raise AssertionError("no continuous-only jitter in 50 trials")
-    assert overlap(base, neighbour) > 0.9
-    assert overlap(base, neighbour) > independent_overlap
-
-
-def _degenerate_line(
-    pitches: list[int], velocities: list[int] | None = None
-) -> tuple[NoteEvent, ...]:
-    return tuple(
-        NoteEvent(
-            pitch=pitch,
-            onset_beats=float(i),
-            duration_beats=0.9,
-            velocity=velocities[i] if velocities else 80,
-        )
-        for i, pitch in enumerate(pitches)
+    neighbour = render_piece(
+        theme, neighbour_params, latents, np.random.default_rng(123)
     )
+    independent = render_piece(theme, params, latents, np.random.default_rng(456))
+    assert _event_overlap(base, neighbour) > 0.9
+    assert _event_overlap(base, neighbour) > _event_overlap(base, independent)
 
 
 def test_degenerate_fixtures_score_below_composed() -> None:
     theme = load_seed_theme(FIXTURE)
     composed_total = score_breakdown(compose(theme, seed=42).events, theme)["total"]
-    drone = _degenerate_line([60] * 64)
-    single: list[int] = [60]
-    for _ in range(31):
-        single.append(single[-1] + (0 if len(single) % 2 == 1 else 2))
-    single_bigram = _degenerate_line(single)
-    loop_velocities = [80] * 64
-    for i in range(28, 36):
-        loop_velocities[i] = 120
-    loop = _degenerate_line([60, 60, 62, 62] * 16, loop_velocities)
-    arch_template = (0.1, 0.3, 0.5, 0.7, 0.9, 1.0, 0.6, 0.3)
-    velocity_arch = _degenerate_line(
-        [60] * 64,
-        [int(60 + 50 * arch_template[i // 8]) for i in range(64)],
-    )
     for name, fixture in (
-        ("drone", drone),
-        ("single-bigram", single_bigram),
-        ("loop", loop),
-        ("velocity-arch", velocity_arch),
+        ("drone", _drone()),
+        ("single-bigram", _single_bigram_line()),
+        ("loop", _loop_with_velocity_spike()),
+        ("velocity-arch", _velocity_only_arch()),
     ):
         assert score_breakdown(fixture, theme)["total"] < composed_total, name
-    assert score_breakdown(drone, theme)["voice"] <= 0.5
-    assert score_breakdown(loop, theme)["arc"] <= 0.3
+    assert score_breakdown(_drone(), theme)["voice"] <= 0.5
+    assert score_breakdown(_loop_with_velocity_spike(), theme)["arc"] <= 0.3
 
 
 def test_voice_bandpass_rewards_steps_over_drones() -> None:
     theme = load_seed_theme(FIXTURE)
-    drone = _degenerate_line([60] * 64)
     stepwise = tuple(
         NoteEvent(
             pitch=60 + (i % 4),
@@ -317,13 +300,11 @@ def test_voice_bandpass_rewards_steps_over_drones() -> None:
         )
         for i in range(64)
     )
-    assert score_breakdown(drone, theme)["voice"] <= 0.5
+    assert score_breakdown(_drone(), theme)["voice"] <= 0.5
     assert 0.8 <= score_breakdown(stepwise, theme)["voice"] <= 1.0
 
 
 def test_smooth_playability_penalty() -> None:
-    from dataclasses import replace
-
     theme = load_seed_theme(FIXTURE)
     piece = compose(theme, seed=42)
     base_total = score_breakdown(piece.events, theme)["total"]

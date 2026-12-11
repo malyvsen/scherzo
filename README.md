@@ -6,9 +6,9 @@ seed theme, doodles variants of it, stages a stormy contrast against it,
 develops the fragments, and decides how much of a reprise the piece has earned.
 Reprises and outbursts therefore emerge from those decisions rather than from a
 form diagram. Distant choices correlate through a jointly sampled character —
-flat-side keys tend to arrive with soft dynamics — and a finite revise loop
-scores each proposal for motivic kinship, tension arc, and playability, keeping
-the best.
+flat-side keys tend to arrive with soft dynamics — and a greedy hill-climb
+over params plus render seed scores each proposal for motivic kinship,
+tension arc, and stepwise voice-leading, keeping the best.
 
 ## Quickstart
 

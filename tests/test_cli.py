@@ -6,8 +6,10 @@ import pytest
 import soundfile as sf
 
 from scherzo import cli
+from scherzo.compose import Piece
 from scherzo.render import NumpySampler
 from scherzo.samples import NOTE_ROOTS, root_midi
+from scherzo.seed import SeedTheme
 
 FIXTURE = Path(__file__).parent / "fixtures" / "lullaby.mid"
 SR = 22050
@@ -84,7 +86,14 @@ def test_generate_budget_flags_pass_through(
     captured: dict[str, object] = {}
     real_compose = cli.compose
 
-    def fake_compose(theme, *, seed, bars=None, proposals=4, rounds=30):  # type: ignore[no-untyped-def]
+    def fake_compose(
+        theme: SeedTheme,
+        *,
+        seed: int,
+        bars: int | None = None,
+        proposals: int = 4,
+        rounds: int = 30,
+    ) -> Piece:
         captured.update(
             {"seed": seed, "bars": bars, "proposals": proposals, "rounds": rounds}
         )

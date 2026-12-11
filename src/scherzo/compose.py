@@ -3,8 +3,8 @@
 A Chopin-like piece is grown from a seed theme by simulated compositional
 decisions — recall, doodle, contrast, develop, return — instead of a fixed
 form template. Distant choices correlate through a jointly sampled latent
-vector (flat-side keys arrive with soft dynamics), and a finite revise loop
-keeps the best of several scored proposals.
+vector (flat-side keys arrive with soft dynamics), and a greedy hill-climb
+over params plus render seed keeps the best of its scored proposals.
 """
 
 from __future__ import annotations
@@ -24,6 +24,28 @@ logger = logging.getLogger(__name__)
 
 BEATS_PER_BAR = 4
 _PIANO_LO, _PIANO_HI = 21, 108
+
+_MAJOR_SCALE = (0, 2, 4, 5, 7, 9, 11)
+_MINOR_SCALE = (0, 2, 3, 5, 7, 8, 10)
+_TONIC_NAMES = ("C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B")
+_FIFTHS = (10, 3, 8, 1, 5, 0, 7, 2, 6, 11, 4, 9)  # flat side first
+
+_MAJOR_PROGRESSIONS = ((0, 4, 5, 3), (0, 5, 3, 4), (5, 3, 0, 4))
+_MINOR_PROGRESSIONS = ((0, 5, 2, 6), (0, 3, 5, 4), (0, 6, 2, 4))
+_FORM_LEVELS = (0, 8, 16)
+_TEXTURES = ("alberti", "flowing", "chordal")
+
+_ARCH_TEMPLATE = (0.1, 0.3, 0.5, 0.7, 0.9, 1.0, 0.6, 0.3)
+_ARC_DENSITY_WEIGHT = 0.375
+_ARC_PITCH_WEIGHT = 0.375
+_ARC_VELOCITY_WEIGHT = 0.25
+
+_MOTIVIC_MIN_TYPES = 4
+_MOTIVIC_FULL_TYPES = 8
+
+_MELODY_MIN_PITCH = 54  # sustained seed-register voices
+
+PARAM_MOVE_PROBABILITY = 0.8  # param-move vs realization-move per proposal
 
 
 @dataclass(frozen=True)
@@ -95,8 +117,8 @@ def compose(
     best = render_piece(
         seed_theme, best_params, latents, np.random.default_rng(best_render_seed)
     )
-    for _ in range(rounds):
-        for _ in range(proposals):
+    for _round in range(rounds):
+        for _proposal in range(proposals):
             if _is_param_move(rng):
                 candidate_params = jitter(best_params, rng)
                 candidate_seed = best_render_seed
@@ -284,8 +306,8 @@ def realize(
 
 
 def _is_param_move(rng: np.random.Generator) -> bool:
-    """Param-move (~4:1) vs realization-move choice for one proposal."""
-    return bool(rng.random() < 0.8)
+    """Param-move vs realization-move choice for one proposal."""
+    return bool(rng.random() < PARAM_MOVE_PROBABILITY)
 
 
 def jitter(params: RealizedParams, rng: np.random.Generator) -> RealizedParams:
@@ -296,65 +318,58 @@ def jitter(params: RealizedParams, rng: np.random.Generator) -> RealizedParams:
     move exclusively: a single roll picks at most one, so most proposals differ
     from their parent in one controlled way under a shared render seed.
     """
-    tempo_bpm = params.tempo_bpm * float(rng.uniform(0.985, 1.015))
-    base_velocity = int(
-        min(110, max(40, params.base_velocity + int(rng.integers(-5, 6))))
+    moved = replace(
+        params,
+        tempo_bpm=params.tempo_bpm * float(rng.uniform(0.985, 1.015)),
+        base_velocity=int(
+            min(110, max(40, params.base_velocity + int(rng.integers(-5, 6))))
+        ),
+        ornament_density=float(
+            min(
+                0.6,
+                max(0.0, params.ornament_density + float(rng.uniform(-0.05, 0.05))),
+            )
+        ),
     )
-    ornament_density = float(
-        min(0.6, max(0.0, params.ornament_density + float(rng.uniform(-0.05, 0.05))))
-    )
-    textures = ["alberti", "flowing", "chordal"]
-    tonic, mode = params.tonic, params.mode
-    contrast_bars, return_bars, develop_bars = (
-        params.contrast_bars,
-        params.return_bars,
-        params.develop_bars,
-    )
-    texture, progression_idx = params.texture, params.progression_idx
 
     roll = float(rng.random())
     if roll < 0.25:
-        texture = str(rng.choice(textures))
-    elif roll < 0.32:
-        idx = _FIFTHS.index(params.tonic)
-        if idx <= 0:
-            idx = 1
-        elif idx >= len(_FIFTHS) - 1:
-            idx = len(_FIFTHS) - 2
-        else:
-            idx += 1 if rng.random() < 0.5 else -1
-        tonic = _FIFTHS[idx]
-    elif roll < 0.35:
-        mode = "minor" if params.mode == "major" else "major"
-    elif roll < 0.40:
-        contrast_bars = _step_form_level(params.contrast_bars, rng)
-    elif roll < 0.45:
-        return_bars = _step_form_level(params.return_bars, rng)
-    elif roll < 0.50:
-        if params.develop_bars <= 4:
-            develop_bars = params.develop_bars + 4
-        elif params.develop_bars >= 64:
-            develop_bars = params.develop_bars - 4
-        else:
-            develop_bars = params.develop_bars + (4 if rng.random() < 0.5 else -4)
-        develop_bars = min(64, max(4, develop_bars))
-    elif roll < 0.55:
-        choices = [i for i in range(3) if i != params.progression_idx]
-        progression_idx = int(rng.choice(choices))
+        return replace(moved, texture=str(rng.choice(_TEXTURES)))
+    if roll < 0.32:
+        return replace(moved, tonic=_step_fifths(params.tonic, rng))
+    if roll < 0.35:
+        return replace(moved, mode="minor" if params.mode == "major" else "major")
+    if roll < 0.40:
+        return replace(moved, contrast_bars=_step_form_level(params.contrast_bars, rng))
+    if roll < 0.45:
+        return replace(moved, return_bars=_step_form_level(params.return_bars, rng))
+    if roll < 0.50:
+        return replace(moved, develop_bars=_step_develop_bars(params.develop_bars, rng))
+    if roll < 0.55:
+        choices = [
+            i for i in range(len(_MAJOR_PROGRESSIONS)) if i != params.progression_idx
+        ]
+        return replace(moved, progression_idx=int(rng.choice(choices)))
+    return moved
 
-    return replace(
-        params,
-        tonic=tonic,
-        mode=mode,
-        tempo_bpm=tempo_bpm,
-        contrast_bars=contrast_bars,
-        return_bars=return_bars,
-        develop_bars=develop_bars,
-        base_velocity=base_velocity,
-        texture=texture,
-        ornament_density=ornament_density,
-        progression_idx=progression_idx,
-    )
+
+def _step_fifths(current: int, rng: np.random.Generator) -> int:
+    """One fifth-step along the flat-side-first table, bouncing off the ends."""
+    idx = _FIFTHS.index(current)
+    if idx <= 0:
+        return _FIFTHS[1]
+    if idx >= len(_FIFTHS) - 1:
+        return _FIFTHS[len(_FIFTHS) - 2]
+    return _FIFTHS[idx + (1 if rng.random() < 0.5 else -1)]
+
+
+def _step_develop_bars(current: int, rng: np.random.Generator) -> int:
+    """One ±4 step within [4, 64], bouncing off the ends."""
+    if current <= 4:
+        return current + 4
+    if current >= 64:
+        return current - 4
+    return current + (4 if rng.random() < 0.5 else -4)
 
 
 def _step_form_level(current: int, rng: np.random.Generator) -> int:
@@ -388,11 +403,8 @@ def render_piece(
         form.append((name, length))
         bar += length
 
-    progression = tuple(
-        (_MINOR_PROGRESSIONS if params.mode == "minor" else _MAJOR_PROGRESSIONS)[
-            params.progression_idx % 3
-        ]
-    )
+    pool = _MINOR_PROGRESSIONS if params.mode == "minor" else _MAJOR_PROGRESSIONS
+    progression = tuple(pool[params.progression_idx % len(pool)])
     place(_render_recall(melody, params, scale, progression, rng), "recall", 8)
     place(_render_doodle(melody, params, scale, progression, rng), "doodle", 4)
     if params.contrast_bars:
@@ -424,16 +436,6 @@ def render_piece(
         latents=latents,
         score=score,
     )
-
-
-_MAJOR_SCALE = (0, 2, 4, 5, 7, 9, 11)
-_MINOR_SCALE = (0, 2, 3, 5, 7, 8, 10)
-_TONIC_NAMES = ("C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B")
-_FIFTHS = (10, 3, 8, 1, 5, 0, 7, 2, 6, 11, 4, 9)  # flat side first
-
-_MAJOR_PROGRESSIONS = ((0, 4, 5, 3), (0, 5, 3, 4), (5, 3, 0, 4))
-_MINOR_PROGRESSIONS = ((0, 5, 2, 6), (0, 3, 5, 4), (0, 6, 2, 4))
-_FORM_LEVELS = (0, 8, 16)
 
 
 def tonic_name(tonic: int) -> str:
@@ -868,7 +870,7 @@ def _render_coda(
     return events
 
 
-def _top_voice(events: tuple[NoteEvent, ...]) -> list[int]:
+def _max_pitch_per_onset(events: tuple[NoteEvent, ...]) -> list[int]:
     by_onset: dict[float, int] = {}
     for event in events:
         by_onset[event.onset_beats] = max(
@@ -878,9 +880,11 @@ def _top_voice(events: tuple[NoteEvent, ...]) -> list[int]:
 
 
 def _melody_line(events: tuple[NoteEvent, ...]) -> list[int]:
-    """Sustained seed-register voices, max pitch per onset."""
-    filtered = tuple(event for event in events if event.sustain and event.pitch >= 54)
-    return _top_voice(filtered)
+    """Melody estimate: sustained seed-register voices, max pitch per onset."""
+    filtered = tuple(
+        event for event in events if event.sustain and event.pitch >= _MELODY_MIN_PITCH
+    )
+    return _max_pitch_per_onset(filtered)
 
 
 def _bigrams(line: list[int]) -> list[tuple[int, int]]:
@@ -914,11 +918,23 @@ def _motivic_score(events: tuple[NoteEvent, ...], seed: SeedTheme) -> float:
     recall = len(shared) / len(seed_bigrams)
     f1 = 2 * precision * recall / (precision + recall)
     count = len(piece_types)
-    diversity = 0.0 if count <= 4 else (1.0 if count >= 8 else (count - 4) / 4.0)
+    if count <= _MOTIVIC_MIN_TYPES:
+        diversity = 0.0
+    elif count >= _MOTIVIC_FULL_TYPES:
+        diversity = 1.0
+    else:
+        diversity = (count - _MOTIVIC_MIN_TYPES) / (
+            _MOTIVIC_FULL_TYPES - _MOTIVIC_MIN_TYPES
+        )
     return f1 * diversity * (1.0 - _loop_penalty(piece_bigrams))
 
 
-_ARCH_TEMPLATE = (0.1, 0.3, 0.5, 0.7, 0.9, 1.0, 0.6, 0.3)
+def _normalize_values(values: list[float]) -> list[float]:
+    """Min-max to [0, 1]; flat input maps to the middle so it carries no shape."""
+    low, high = min(values), max(values)
+    if high <= low:
+        return [0.5] * len(values)
+    return [(value - low) / (high - low) for value in values]
 
 
 def _arc_score(events: tuple[NoteEvent, ...]) -> float:
@@ -945,17 +961,11 @@ def _arc_score(events: tuple[NoteEvent, ...]) -> float:
         for w in range(windows)
     ]
 
-    def normalize(values: list[float]) -> list[float]:
-        low, high = min(values), max(values)
-        if high <= low:
-            return [0.5] * len(values)
-        return [(value - low) / (high - low) for value in values]
-
-    density = normalize([float(count) for count in counts])
-    pitch = normalize(pitch_means)
-    velocity = normalize(velocity_means)
+    density = _normalize_values([float(count) for count in counts])
+    pitch = _normalize_values(pitch_means)
+    velocity = _normalize_values(velocity_means)
     energy = [
-        0.375 * d + 0.375 * p + 0.25 * v
+        _ARC_DENSITY_WEIGHT * d + _ARC_PITCH_WEIGHT * p + _ARC_VELOCITY_WEIGHT * v
         for d, p, v in zip(density, pitch, velocity, strict=True)
     ]
     mean_energy = sum(energy) / windows
@@ -973,6 +983,7 @@ def _arc_score(events: tuple[NoteEvent, ...]) -> float:
 
 
 def _voice_score(events: tuple[NoteEvent, ...]) -> float:
+    """Band-pass on motion: drones and jumps score below stepwise song."""
     line = _melody_line(events)
     if len(line) < 2:
         return 0.0
@@ -996,14 +1007,13 @@ def _playability_penalty(events: tuple[NoteEvent, ...]) -> float:
     out_of_range = sum(
         1 for event in events if event.pitch < _PIANO_LO or event.pitch > _PIANO_HI
     )
-    onsets = sorted({event.onset_beats for event in events})
+    spans = tuple(
+        (event.onset_beats, event.onset_beats + event.duration_beats)
+        for event in events
+    )
     over_dense = 0
-    for onset in onsets:
-        active = sum(
-            1
-            for event in events
-            if event.onset_beats <= onset < event.onset_beats + event.duration_beats
-        )
+    for onset in sorted({event.onset_beats for event in events}):
+        active = sum(1 for start, end in spans if start <= onset < end)
         if active > 12:
             over_dense += 1
     return 0.05 * out_of_range + 0.02 * over_dense
