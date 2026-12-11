@@ -145,3 +145,21 @@ def test_write_audio_wav_and_mp3(tmp_path: Path) -> None:
     assert abs(len(back_mp3) / SR - len(audio) / SR) < 0.1
     assert float(np.max(np.abs(back_wav))) > 0.01
     assert float(np.max(np.abs(back_mp3))) > 0.01
+
+
+def test_render_progress_callback_reports_per_note() -> None:
+    events = (
+        NoteEvent(pitch=60, onset_beats=0.0, duration_beats=1.0, velocity=80),
+        NoteEvent(pitch=61, onset_beats=1.0, duration_beats=1.0, velocity=80),
+        NoteEvent(pitch=60, onset_beats=2.0, duration_beats=1.0, velocity=90),
+    )
+    seen: list[tuple[int, int]] = []
+    audio_with = _sampler().render_events(
+        events, 60.0, on_progress=lambda done, total: seen.append((done, total))
+    )
+    assert len(seen) == len(events)
+    assert all(total == len(events) for _, total in seen)
+    assert [done for done, _ in seen] == [1, 2, 3]
+    assert all(done <= total for done, total in seen)
+    audio_without = _sampler().render_events(events, 60.0)
+    assert np.array_equal(audio_with, audio_without)

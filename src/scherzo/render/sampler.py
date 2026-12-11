@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
@@ -38,7 +38,11 @@ class Renderer(Protocol):
     sample_rate: int
 
     def render_events(
-        self, events: Sequence[NoteEvent], tempo_bpm: float
+        self,
+        events: Sequence[NoteEvent],
+        tempo_bpm: float,
+        *,
+        on_progress: Callable[[int, int], None] | None = None,
     ) -> np.ndarray: ...
 
 
@@ -110,12 +114,17 @@ class NumpySampler(Renderer):
         return min(16, max(1, round(velocity * 16 / 127)))
 
     def render_events(
-        self, events: Sequence[NoteEvent], tempo_bpm: float
+        self,
+        events: Sequence[NoteEvent],
+        tempo_bpm: float,
+        *,
+        on_progress: Callable[[int, int], None] | None = None,
     ) -> np.ndarray:
         """Mix every note; sustain rings, damped notes fade, pedal adds wash and noise."""
         beat = 60.0 / tempo_bpm
         ordered = sorted(events, key=lambda e: (e.onset_beats, e.pitch))
-        total = (
+        count = len(ordered)
+        duration = (
             max(
                 (event.onset_beats + event.duration_beats for event in ordered),
                 default=0.0,
@@ -123,9 +132,9 @@ class NumpySampler(Renderer):
             * beat
             + _TAIL_SECONDS
         )
-        mix = np.zeros(int(total * self.sample_rate) + 1, dtype=np.float64)
+        mix = np.zeros(int(duration * self.sample_rate) + 1, dtype=np.float64)
         sustained = np.zeros_like(mix)
-        for event in ordered:
+        for done, event in enumerate(ordered, start=1):
             start = int(event.onset_beats * beat * self.sample_rate)
             voice = self._voice(event, beat)
             end = min(len(mix), start + len(voice))
@@ -133,6 +142,8 @@ class NumpySampler(Renderer):
             if event.sustain:
                 end = min(len(sustained), start + len(voice))
                 sustained[start:end] += voice[: end - start]
+            if on_progress is not None:
+                on_progress(done, count)
         for edge_start, edge_end in _merge_spans(
             (event.onset_beats, event.onset_beats + event.duration_beats + 0.5)
             for event in ordered
