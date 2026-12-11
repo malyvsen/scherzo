@@ -1,3 +1,4 @@
+import hashlib
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -12,6 +13,9 @@ from scherzo.compose import (
     NoteEvent,
     Piece,
     RealizedParams,
+    _render_contrast,
+    _render_develop,
+    _render_doodle,
     compose,
     duration_beats,
     jitter,
@@ -21,9 +25,15 @@ from scherzo.compose import (
     score_breakdown,
     write_midi,
 )
-from scherzo.seed import load_seed_theme
+from scherzo.seed import SeedNote, SeedTheme, load_seed_theme
 
 FIXTURE = Path(__file__).parent / "fixtures" / "lullaby.mid"
+
+# Golden MIDI bytes for the 4/4 lullaby fixture: recall/doodle/develop/return and
+# coda paths must stay byte-identical as meter support lands.
+_GOLDEN_COMPOSE_11 = "67694c136898a7e823816bdc79656c4aaf8598773d1165e3ae9b23556cc6a28e"
+_GOLDEN_RETURN_16 = "c10cb84e6d5a5fa65d14a6817224b27defaec128d78394393224e802193fa9ec"
+_GOLDEN_CODA = "e03f3c10349040f31d99732b18617bf072c371efd3ba3a0943fe21431999fd7f"
 
 DISCRETE_FIELDS = (
     "tonic",
@@ -302,6 +312,249 @@ def test_voice_bandpass_rewards_steps_over_drones() -> None:
     )
     assert score_breakdown(_drone(), theme)["voice"] <= 0.5
     assert 0.8 <= score_breakdown(stepwise, theme)["voice"] <= 1.0
+
+
+def _quarter_theme(
+    pitches: list[int], beats_per_bar: int, final_beats: float = 2.0
+) -> SeedTheme:
+    """C-major verse of quarter notes with a held final (transposition-identity)."""
+    notes = tuple(
+        SeedNote(
+            pitch=pitch,
+            onset_beats=float(i),
+            duration_beats=final_beats if i == len(pitches) - 1 else 1.0,
+        )
+        for i, pitch in enumerate(pitches)
+    )
+    return SeedTheme(
+        notes=notes,
+        rhythm=tuple(float(i) for i in range(len(pitches))),
+        beats_per_bar=beats_per_bar,
+    )
+
+
+def _major_walk(length: int) -> list[int]:
+    scale = (60, 62, 64, 65, 67, 69, 71, 72)
+    return [scale[i % len(scale)] for i in range(length)]
+
+
+def _statement_copies(
+    events: tuple[NoteEvent, ...],
+    theme: SeedTheme,
+    section_start: float,
+    statement_beats: float,
+    statements: int,
+) -> None:
+    """Every verse statement in the section is complete and disjoint from the next."""
+    # Tonic 0 in C major transposes onto itself, so theme triples match literally.
+    # Left-hand voices sit below pitch 60 and never collide with the walk.
+    theme_triples = {
+        (note.pitch, note.onset_beats, note.duration_beats) for note in theme.notes
+    }
+    theme_end = max(n.onset_beats + n.duration_beats for n in theme.notes)
+    for repeat in range(statements):
+        offset = section_start + repeat * statement_beats
+        matched = [
+            event
+            for event in events
+            if section_start
+            <= event.onset_beats
+            < section_start + statements * statement_beats
+            and (event.pitch, event.onset_beats - offset, event.duration_beats)
+            in theme_triples
+        ]
+        assert len(matched) == len(theme.notes)
+        assert max(e.onset_beats + e.duration_beats for e in matched) <= (
+            offset + theme_end
+        )
+    first_end = max(
+        event.onset_beats + event.duration_beats
+        for event in events
+        if event.onset_beats < section_start + statement_beats
+        and event.pitch >= 60
+        and event.duration_beats >= 1.0
+    )
+    assert first_end <= section_start + statement_beats
+
+
+def _render_long_verse(
+    theme: SeedTheme, return_bars: int, develop_bars: int = 4
+) -> Piece:
+    params = RealizedParams(
+        tonic=0,
+        mode="major",
+        tempo_bpm=100.0,
+        contrast_bars=0,
+        return_bars=return_bars,
+        develop_bars=develop_bars,
+        base_velocity=80,
+        texture="alberti",
+        ornament_density=0.0,
+        progression_idx=0,
+    )
+    rng = np.random.default_rng(0)
+    return render_piece(theme, params, sample_latents(rng), np.random.default_rng(1))
+
+
+def test_recall_states_full_verse_without_overlap_or_truncation() -> None:
+    theme = _quarter_theme(_major_walk(25), 4)  # ends at 26 beats -> 7-bar statement
+    piece = _render_long_verse(theme, return_bars=8)
+    assert piece.form[0] == ("recall", 14)
+    _statement_copies(piece.events, theme, 0.0, 28.0, 2)
+
+
+def test_return_states_full_verse_without_overlap_or_truncation() -> None:
+    theme = _quarter_theme(_major_walk(25), 4)  # 26-beat verse, 7-bar statement
+    piece = _render_long_verse(theme, return_bars=8)
+    assert piece.form[-1] == ("return", 8)
+    return_start = 14 * 4 + 4 * 4 + 4 * 4
+    _statement_copies(piece.events, theme, float(return_start), 28.0, 1)
+
+
+def test_return_grows_to_fit_a_very_long_verse() -> None:
+    theme = _quarter_theme(_major_walk(41), 4)  # ends at 42 beats -> 11 bars
+    piece = _render_long_verse(theme, return_bars=8)
+    assert piece.form[-1] == ("return", 11)
+    return_start = 22 * 4 + 4 * 4 + 4 * 4
+    _statement_copies(piece.events, theme, float(return_start), 44.0, 1)
+
+
+def test_doodle_and_develop_quote_only_the_head_motive() -> None:
+    head = _major_walk(8)
+    first = _quarter_theme(head + [72, 74, 76, 77, 79, 81, 83, 84], 4)
+    second = _quarter_theme(head + [48, 48, 48, 48, 48, 48, 48, 48], 4)
+    params = RealizedParams(
+        tonic=0,
+        mode="major",
+        tempo_bpm=100.0,
+        contrast_bars=0,
+        return_bars=0,
+        develop_bars=8,
+        base_velocity=80,
+        texture="alberti",
+        ornament_density=0.15,
+        progression_idx=0,
+    )
+    scale = (0, 2, 4, 5, 7, 9, 11)
+
+    def to_melody(theme: SeedTheme) -> list[NoteEvent]:
+        return [
+            NoteEvent(
+                pitch=note.pitch,
+                onset_beats=note.onset_beats,
+                duration_beats=note.duration_beats,
+                velocity=72,
+            )
+            for note in theme.notes
+        ]
+
+    for render_fn in (_render_doodle, _render_develop):
+        assert render_fn(
+            to_melody(first), params, scale, (0, 4, 5, 3), np.random.default_rng(7), 4
+        ) == render_fn(
+            to_melody(second), params, scale, (0, 4, 5, 3), np.random.default_rng(7), 4
+        )
+
+
+def test_contrast_quotes_nothing_literally() -> None:
+    theme = _quarter_theme([60, 72, 60, 72, 65, 77, 65, 77], 4)
+    params = RealizedParams(
+        tonic=0,
+        mode="major",
+        tempo_bpm=100.0,
+        contrast_bars=8,
+        return_bars=0,
+        develop_bars=8,
+        base_velocity=80,
+        texture="alberti",
+        ornament_density=0.0,
+        progression_idx=0,
+    )
+    events = _render_contrast(params, (0, 4, 5, 3), np.random.default_rng(3), 4)
+    line = [event.pitch for event in events]
+    theme_windows = {
+        tuple(note.pitch for note in theme.notes[i : i + 4])
+        for i in range(len(theme.notes) - 3)
+    }
+    for i in range(len(line) - 3):
+        assert tuple(line[i : i + 4]) not in theme_windows
+
+
+def test_triple_meter_renders_three_beat_bars_with_signature(
+    tmp_path: Path,
+) -> None:
+    theme = _quarter_theme(_major_walk(13), 3)  # ends at 14 beats -> 5-bar statement
+    piece = _render_long_verse(theme, return_bars=8)
+    assert piece.beats_per_bar == 3
+    assert piece.form[0] == ("recall", 10)
+    start = 0
+    for _, bars in piece.form:
+        assert (start * 3) % 3 == 0
+        start += bars
+    path = tmp_path / "triple.mid"
+    write_midi(piece, path)
+    numerators = {
+        msg.numerator
+        for track in mido.MidiFile(path).tracks
+        for msg in track
+        if msg.type == "time_signature"
+    }
+    assert numerators == {3}
+    left_hand = [
+        event
+        for event in piece.events
+        if event.pitch < 54 and event.sustain and event.onset_beats < 10 * 3
+    ]
+    assert left_hand
+    grid = {0.0, 0.5, 1.0, 1.5, 2.0, 2.5}
+    assert all(round(event.onset_beats % 3, 6) in grid for event in left_hand)
+
+
+def test_lullaby_compose_bytes_stable(tmp_path: Path) -> None:
+    piece = compose(load_seed_theme(FIXTURE), seed=11)
+    path = tmp_path / "piece.mid"
+    write_midi(piece, path)
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == _GOLDEN_COMPOSE_11
+
+
+def test_lullaby_render_paths_bytes_stable(tmp_path: Path) -> None:
+    theme = load_seed_theme(FIXTURE)
+    rng = np.random.default_rng(0)
+    latents = sample_latents(rng)
+    full = RealizedParams(
+        tonic=0,
+        mode="major",
+        tempo_bpm=100.0,
+        contrast_bars=16,
+        return_bars=16,
+        develop_bars=8,
+        base_velocity=80,
+        texture="alberti",
+        ornament_density=0.15,
+        progression_idx=0,
+    )
+    full_path = tmp_path / "full.mid"
+    write_midi(
+        render_piece(theme, full, latents, np.random.default_rng(123)), full_path
+    )
+    assert hashlib.sha256(full_path.read_bytes()).hexdigest() == _GOLDEN_RETURN_16
+    bare = RealizedParams(
+        tonic=0,
+        mode="minor",
+        tempo_bpm=100.0,
+        contrast_bars=0,
+        return_bars=0,
+        develop_bars=8,
+        base_velocity=80,
+        texture="flowing",
+        ornament_density=0.15,
+        progression_idx=0,
+    )
+    bare_path = tmp_path / "bare.mid"
+    write_midi(
+        render_piece(theme, bare, latents, np.random.default_rng(123)), bare_path
+    )
+    assert hashlib.sha256(bare_path.read_bytes()).hexdigest() == _GOLDEN_CODA
 
 
 def test_smooth_playability_penalty() -> None:
