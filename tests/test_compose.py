@@ -1,3 +1,4 @@
+import math
 from dataclasses import replace
 from pathlib import Path
 
@@ -23,9 +24,7 @@ from scherzo.compose import (
 )
 from scherzo.critics import score_breakdown
 from scherzo.score import NoteEvent, ScoreNote, TempoMap
-from scherzo.seed import SeedNote, SeedTheme, load_seed_theme
-
-FIXTURE = Path(__file__).parent / "fixtures" / "lullaby.mid"
+from scherzo.seed import SeedNote, SeedTheme
 
 DISCRETE_FIELDS = (
     "tonic",
@@ -163,8 +162,8 @@ def _render_long_verse(
     return render_piece(theme, params, sample_latents(rng), np.random.default_rng(1))
 
 
-def test_same_seed_is_byte_identical(tmp_path: Path) -> None:
-    theme = load_seed_theme(FIXTURE)
+def test_same_seed_is_byte_identical(tmp_path: Path, lullaby_theme: SeedTheme) -> None:
+    theme = lullaby_theme
     first, second = compose(theme, seed=11), compose(theme, seed=11)
     assert first.events == second.events
     assert first.score_notes == second.score_notes
@@ -175,8 +174,8 @@ def test_same_seed_is_byte_identical(tmp_path: Path) -> None:
     assert (tmp_path / "a.mid").read_bytes() == (tmp_path / "b.mid").read_bytes()
 
 
-def test_different_seeds_diverge() -> None:
-    theme = load_seed_theme(FIXTURE)
+def test_different_seeds_diverge(lullaby_theme: SeedTheme) -> None:
+    theme = lullaby_theme
     assert compose(theme, seed=11).events != compose(theme, seed=12).events
 
 
@@ -237,7 +236,7 @@ def test_latent_sampling_correlates_distant_choices() -> None:
 
 
 def test_scored_piece_beats_unrelated_line(
-    lullaby_theme, lullaby_piece_42: Piece
+    lullaby_theme: SeedTheme, lullaby_piece_42: Piece
 ) -> None:
     theme = lullaby_theme
     piece = lullaby_piece_42
@@ -248,8 +247,10 @@ def test_scored_piece_beats_unrelated_line(
     )
 
 
-def test_revise_loop_chains_from_incumbent(monkeypatch: pytest.MonkeyPatch) -> None:
-    theme = load_seed_theme(FIXTURE)
+def test_revise_loop_chains_from_incumbent(
+    lullaby_theme: SeedTheme, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    theme = lullaby_theme
     base = RealizedParams(
         tonic=0,
         mode="major",
@@ -325,8 +326,10 @@ def test_jitter_moves_are_local() -> None:
     assert seen & {"contrast_bars", "return_bars", "develop_bars"}
 
 
-def test_param_move_preserves_piece_neighbourhood() -> None:
-    theme = load_seed_theme(FIXTURE)
+def test_param_move_preserves_piece_neighbourhood(
+    lullaby_theme: SeedTheme,
+) -> None:
+    theme = lullaby_theme
     rng = np.random.default_rng(0)
     latents = sample_latents(rng)
     params = realize(latents, rng, 8)
@@ -343,7 +346,7 @@ def test_param_move_preserves_piece_neighbourhood() -> None:
 
 
 def test_degenerate_fixtures_score_below_composed(
-    lullaby_theme, lullaby_piece_42: Piece
+    lullaby_theme: SeedTheme, lullaby_piece_42: Piece
 ) -> None:
     theme = lullaby_theme
     composed_total = score_breakdown(lullaby_piece_42.events, theme)["total"]
@@ -358,8 +361,10 @@ def test_degenerate_fixtures_score_below_composed(
     assert score_breakdown(_loop_with_velocity_spike(), theme)["arc"] <= 0.3
 
 
-def test_voice_bandpass_rewards_steps_over_drones() -> None:
-    theme = load_seed_theme(FIXTURE)
+def test_voice_bandpass_rewards_steps_over_drones(
+    lullaby_theme: SeedTheme,
+) -> None:
+    theme = lullaby_theme
     stepwise = tuple(
         NoteEvent(
             pitch=60 + (i % 4),
@@ -386,8 +391,6 @@ def test_recall_states_full_verse_without_overlap_or_truncation() -> None:
 def _head_tail_in_return(
     piece: Piece, theme: SeedTheme, return_start: float, span_bars: int
 ) -> None:
-    import math
-
     beats = piece.beats_per_bar
     span_beats = span_bars * beats
     theme_end = max(n.onset_beats + n.duration_beats for n in theme.notes)
@@ -542,7 +545,9 @@ def test_triple_meter_renders_three_beat_bars_with_signature(
     assert all(round(event.onset_beats % 3, 6) in grid for event in left_hand)
 
 
-def test_smooth_playability_penalty(lullaby_theme, lullaby_piece_42: Piece) -> None:
+def test_smooth_playability_penalty(
+    lullaby_theme: SeedTheme, lullaby_piece_42: Piece
+) -> None:
     theme = lullaby_theme
     piece = lullaby_piece_42
     base_total = score_breakdown(piece.events, theme)["total"]
@@ -558,7 +563,7 @@ def test_smooth_playability_penalty(lullaby_theme, lullaby_piece_42: Piece) -> N
     assert all_total < one_total
 
 
-def test_constant_tempo_map_is_midi_byte_identical(tmp_path: Path) -> None:
+def test_constant_tempo_map_leaves_midi_unchanged(tmp_path: Path) -> None:
     base = Piece(
         events=(
             NoteEvent(pitch=60, onset_beats=0.0, duration_beats=1.0, velocity=80),

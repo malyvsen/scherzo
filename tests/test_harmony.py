@@ -1,11 +1,16 @@
+import itertools
 from collections import Counter
-from pathlib import Path
 
-from scherzo.compose import Piece
+import numpy as np
+
+from scherzo.compose import (
+    Piece,
+    RealizedParams,
+    render_piece,
+    sample_latents,
+)
 from scherzo.score import _cadence_degree
-from scherzo.seed import load_seed_theme
-
-FIXTURE = Path(__file__).parent / "fixtures" / "lullaby.mid"
+from scherzo.seed import SeedTheme
 
 
 def _spans(piece):
@@ -45,18 +50,14 @@ def test_bass_motion_is_mostly_stepwise(lullaby_piece_11: Piece) -> None:
         if candidates:
             downbeats.append(min(candidates))
     assert len(downbeats) > 8
-    import itertools
-
     steps = [abs(b - a) for a, b in itertools.pairwise(downbeats)]
     assert sum(1 for step in steps if step <= 2) / len(steps) > 0.7
 
 
-def test_develop_visits_non_tonic_and_return_resolves() -> None:
-    import numpy as np
-
-    from scherzo.compose import RealizedParams, render_piece, sample_latents
-
-    theme = load_seed_theme(FIXTURE)
+def test_develop_visits_non_tonic_and_return_resolves(
+    lullaby_theme: SeedTheme,
+) -> None:
+    theme = lullaby_theme
     rng = np.random.default_rng(0)
     params = RealizedParams(
         tonic=0,

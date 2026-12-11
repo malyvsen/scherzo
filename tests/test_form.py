@@ -1,11 +1,7 @@
-from pathlib import Path
-
 import numpy as np
 
 from scherzo.compose import RealizedParams, render_piece, sample_latents
-from scherzo.seed import SeedNote, SeedTheme, load_seed_theme
-
-FIXTURE = Path(__file__).parent / "fixtures" / "lullaby.mid"
+from scherzo.seed import SeedNote, SeedTheme
 
 
 def _quarter_theme(pitches: list[int], beats_per_bar: int) -> SeedTheme:
@@ -86,8 +82,8 @@ def test_return_is_not_a_literal_copy() -> None:
     assert len(return_notes) < len(recall_notes)
 
 
-def test_transition_bars_break_old_abutments() -> None:
-    theme = load_seed_theme(FIXTURE)
+def test_transition_bars_break_old_abutments(lullaby_theme: SeedTheme) -> None:
+    theme = lullaby_theme
     params = RealizedParams(
         tonic=0,
         mode="major",
@@ -100,10 +96,6 @@ def test_transition_bars_break_old_abutments() -> None:
         ornament_density=0.0,
         progression_idx=0,
     )
-    import numpy as np
-
-    from scherzo.compose import render_piece, sample_latents
-
     rng = np.random.default_rng(0)
     piece = render_piece(theme, params, sample_latents(rng), np.random.default_rng(1))
     names = [name for name, _ in piece.form]

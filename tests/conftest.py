@@ -8,6 +8,8 @@ from scherzo.seed import SeedTheme, load_seed_theme
 FIXTURE = Path(__file__).parent / "fixtures" / "lullaby.mid"
 
 
+# Shared read-only pieces: the full compose costs ~1s, so build each once per
+# session and never mutate the returned objects.
 @pytest.fixture(scope="session")
 def lullaby_theme() -> SeedTheme:
     return load_seed_theme(FIXTURE)
