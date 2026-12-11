@@ -12,6 +12,7 @@ from scherzo.compose import compose
 from scherzo.seed import load_seed_theme
 
 SEED_DIR = Path(__file__).parent.parent / "data" / "seed"
+SEED_FILES = sorted(p.name for p in SEED_DIR.glob("*.mid"))
 TABLE_RE = re.compile(
     r"^\|\s*`(?P<file>[^`]+)`\s*\|[^|]*\|\s*(?P<meter>[34])/4\s*"
     r"\|\s*(?P<beats>\d+)\s*\|\s*(?P<bars>\d+)\s*\|"
@@ -51,16 +52,16 @@ def _raw_intervals(path: Path) -> list[tuple[float, float]]:
 
 def test_readme_lists_all_seeds() -> None:
     table = _table()
-    assert sorted(table) == sorted(p.name for p in SEED_DIR.glob("*.mid"))
+    assert sorted(table) == SEED_FILES
 
 
 def test_readme_states_no_lyrics_no_arrangement_rule() -> None:
     text = (SEED_DIR / "README.md").read_text(encoding="utf-8")
-    assert "no\nlyrics" in text or "no lyrics" in text
+    assert re.search(r"no\s+lyrics", text)
     assert "no third-party arrangement" in text
 
 
-@pytest.mark.parametrize("filename", sorted(p.name for p in SEED_DIR.glob("*.mid")))
+@pytest.mark.parametrize("filename", SEED_FILES)
 def test_seed_shape_matches_readme(filename: str) -> None:
     declared = _table()[filename]
     theme = load_seed_theme(SEED_DIR / filename)
@@ -72,7 +73,7 @@ def test_seed_shape_matches_readme(filename: str) -> None:
     assert theme.notes[-1].duration_beats >= 2.0  # held final
 
 
-@pytest.mark.parametrize("filename", sorted(p.name for p in SEED_DIR.glob("*.mid")))
+@pytest.mark.parametrize("filename", SEED_FILES)
 def test_seed_file_is_strictly_monophonic(filename: str) -> None:
     intervals = _raw_intervals(SEED_DIR / filename)
     assert intervals
@@ -80,7 +81,7 @@ def test_seed_file_is_strictly_monophonic(filename: str) -> None:
         assert next_start >= end
 
 
-@pytest.mark.parametrize("filename", sorted(p.name for p in SEED_DIR.glob("*.mid")))
+@pytest.mark.parametrize("filename", SEED_FILES)
 def test_seed_composes_to_finite_score(filename: str) -> None:
     piece = compose(
         load_seed_theme(SEED_DIR / filename),
