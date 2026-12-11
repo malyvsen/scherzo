@@ -4,12 +4,17 @@ from pathlib import Path
 import mido
 import numpy as np
 
+import scherzo.compose as compose_mod
 from scherzo.compose import (
     GlobalLatent,
     NoteEvent,
+    Piece,
+    RealizedParams,
     compose,
     duration_beats,
+    jitter,
     realize,
+    render_piece,
     sample_latents,
     score_breakdown,
     write_midi,
@@ -109,3 +114,66 @@ def test_short_seeded_run_finishes_in_seconds() -> None:
     piece = compose(theme, seed=0, bars=8, proposals=2, rounds=1)
     assert time.perf_counter() - started < 20.0
     assert len(piece.events) > len(theme.notes)
+
+
+def test_revise_loop_chains_from_incumbent(monkeypatch) -> None:
+    from dataclasses import replace
+
+    theme = load_seed_theme(FIXTURE)
+    base = RealizedParams(
+        tonic=0,
+        mode="major",
+        tempo_bpm=100.0,
+        contrast_bars=0,
+        return_bars=0,
+        develop_bars=8,
+        base_velocity=80,
+        texture="alberti",
+        ornament_density=0.15,
+    )
+    first = replace(base, tempo_bpm=101.0)
+    second = replace(base, tempo_bpm=102.0)
+    scores = {base: 0.0, first: 1.0, second: 2.0}
+
+    monkeypatch.setattr(compose_mod, "realize", lambda latents, rng, bars: base)
+
+    def fake_jitter(params, rng):
+        if params == base:
+            return first
+        if params == first:
+            return second
+        return params
+
+    def fake_render(seed_theme, params, latents, rng):
+        return Piece(
+            events=(),
+            tempo_bpm=params.tempo_bpm,
+            tonic=params.tonic,
+            mode=params.mode,
+            form=(),
+            latents=latents,
+            score=scores[params],
+        )
+
+    monkeypatch.setattr(compose_mod, "jitter", fake_jitter)
+    monkeypatch.setattr(compose_mod, "render_piece", fake_render)
+    # Force param-moves so the chain is deterministic.
+    monkeypatch.setattr(compose_mod, "_is_param_move", lambda rng: True)
+    piece = compose(theme, seed=0, proposals=1, rounds=2)
+    assert piece.score == 2.0
+    assert piece.tempo_bpm == 102.0
+
+
+def test_same_genome_rerenders_identically() -> None:
+    theme = load_seed_theme(FIXTURE)
+    rng = np.random.default_rng(0)
+    latents = sample_latents(rng)
+    params = realize(latents, rng, 8)
+    first = render_piece(theme, params, latents, np.random.default_rng(123))
+    second = render_piece(theme, params, latents, np.random.default_rng(123))
+    assert first.events == second.events
+    # Param-move keeps the render seed: jittered params render deterministically too.
+    jittered = jitter(params, np.random.default_rng(1))
+    third = render_piece(theme, jittered, latents, np.random.default_rng(123))
+    fourth = render_piece(theme, jittered, latents, np.random.default_rng(123))
+    assert third.events == fourth.events

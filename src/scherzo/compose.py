@@ -78,18 +78,40 @@ def compose(
     proposals: int = 6,
     rounds: int = 3,
 ) -> Piece:
-    """Grow a piece from a seed theme; identical seeds give identical pieces."""
+    """Grow a piece from a seed theme; identical seeds give identical pieces.
+
+    True hill-climb over an internal genome of ``(params, render_seed)``: every
+    proposal jitters the current best, and winners become the next base. The
+    outer RNG drives move choice only; each candidate renders from its own
+    ``np.random.default_rng(render_seed)`` stream. Param-moves (~4:1) keep the
+    render seed to isolate the param change (common random numbers) while
+    realization-moves keep params and draw a fresh render seed.
+    """
     rng = np.random.default_rng(seed)
     latents = sample_latents(rng)
-    params = realize(latents, rng, bars)
-    best = render_piece(seed_theme, params, latents, _spawn(rng))
+    best_params = realize(latents, rng, bars)
+    best_render_seed = int(rng.integers(0, 2**63))
+    best = render_piece(
+        seed_theme, best_params, latents, np.random.default_rng(best_render_seed)
+    )
     for _ in range(rounds):
         for _ in range(proposals):
+            if _is_param_move(rng):
+                candidate_params = jitter(best_params, rng)
+                candidate_seed = best_render_seed
+            else:
+                candidate_params = best_params
+                candidate_seed = int(rng.integers(0, 2**63))
             candidate = render_piece(
-                seed_theme, jitter(params, rng), latents, _spawn(rng)
+                seed_theme,
+                candidate_params,
+                latents,
+                np.random.default_rng(candidate_seed),
             )
             if candidate.score > best.score:
                 best = candidate
+                best_params = candidate_params
+                best_render_seed = candidate_seed
     logger.debug(
         "composed seed=%d %s %s %d bars score=%.3f",
         seed,
@@ -262,6 +284,11 @@ def realize(
     )
 
 
+def _is_param_move(rng: np.random.Generator) -> bool:
+    """Param-move (~4:1) vs realization-move choice for one proposal."""
+    return bool(rng.random() < 0.8)
+
+
 def jitter(params: RealizedParams, rng: np.random.Generator) -> RealizedParams:
     """Small local revision: voicing-level perturbations, form stays put."""
     textures = ["alberti", "flowing", "chordal"]
@@ -335,11 +362,6 @@ def render_piece(
         latents=latents,
         score=score,
     )
-
-
-def _spawn(rng: np.random.Generator) -> np.random.Generator:
-    """Independent stream for one proposal so revisions don't correlate through shared state."""
-    return np.random.default_rng(int(rng.integers(0, 2**63)))
 
 
 _MAJOR_SCALE = (0, 2, 4, 5, 7, 9, 11)
