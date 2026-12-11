@@ -7,7 +7,9 @@ authors = [
     { name = "malyvsen", email = "5940672+malyvsen@users.noreply.github.com" }
 ]
 requires-python = ">=3.15"
-dependencies = []
+dependencies = [
+    "mido>=1.3.3",
+]
 
 [project.scripts]
 scherzo = "scherzo:main"
@@ -15,6 +17,10 @@ scherzo = "scherzo:main"
 [build-system]
 requires = ["uv_build>=0.13.0,<0.14.0"]
 build-backend = "uv_build"
+
+[tool.deptry]
+# `scherzo` is this repo's own package, not a third-party dependency.
+per_rule_ignores = "DEP003=scherzo"
 
 [dependency-groups]
 dev = [
