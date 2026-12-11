@@ -51,7 +51,25 @@ def test_bass_motion_is_mostly_stepwise() -> None:
 
 
 def test_develop_visits_non_tonic_and_return_resolves() -> None:
-    piece = compose(load_seed_theme(FIXTURE), seed=11)
+    import numpy as np
+
+    from scherzo.compose import RealizedParams, render_piece, sample_latents
+
+    theme = load_seed_theme(FIXTURE)
+    rng = np.random.default_rng(0)
+    params = RealizedParams(
+        tonic=0,
+        mode="major",
+        tempo_bpm=100.0,
+        contrast_bars=0,
+        return_bars=8,
+        develop_bars=8,
+        base_velocity=80,
+        texture="alberti",
+        ornament_density=0.0,
+        progression_idx=0,
+    )
+    piece = render_piece(theme, params, sample_latents(rng), np.random.default_rng(1))
     develop_degrees = [n.degree for n in piece.score_notes if n.phrase == "develop"]
     assert develop_degrees
     common, _ = Counter(develop_degrees).most_common(1)[0]

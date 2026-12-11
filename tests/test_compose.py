@@ -32,9 +32,9 @@ FIXTURE = Path(__file__).parent / "fixtures" / "lullaby.mid"
 
 # Golden MIDI bytes for the 4/4 lullaby fixture: recall/doodle/develop/return and
 # coda paths must stay byte-identical.
-_GOLDEN_COMPOSE_11 = "80787aef64579cd21eb0ffba90d1d96fa191f675cc85237ceb2b1a378f1f7b60"
-_GOLDEN_RETURN_16 = "d077aa2dce97f6e7ada36a77facc480931ea3c035990fe827a72b1421b3f5c36"
-_GOLDEN_CODA = "21a0e4f09eb665c9013536b4c72a0549e148e7e3f20997cc9da0113566647653"
+_GOLDEN_COMPOSE_11 = "8d11377d09f16b80462840d493a523699f1ad8e567d81ce6d357f3b2e719b9e0"
+_GOLDEN_RETURN_16 = "eb7fae8c52f39f3cf6a9eba2dfde7ec5bfdfd823aeb1fc30feecd5d8a41f761e"
+_GOLDEN_CODA = "65aba099761068732bfa312a7c634548fd64a477409af9f53e1fc563de012b4c"
 
 DISCRETE_FIELDS = (
     "tonic",
@@ -401,24 +401,77 @@ def test_voice_bandpass_rewards_steps_over_drones() -> None:
 def test_recall_states_full_verse_without_overlap_or_truncation() -> None:
     theme = _quarter_theme(_major_walk(25), 4)  # ends at 26 beats -> 7-bar statement
     piece = _render_long_verse(theme, return_bars=8)
-    assert piece.form[0] == ("recall", 14)
-    _statement_copies(piece.score_notes, theme, 0.0, 28.0, 2)
+    assert piece.form[0] == ("intro", 2)
+    assert piece.form[1] == ("recall", 14)
+    recall_start = 2 * 4.0
+    _statement_copies(piece.score_notes, theme, recall_start, 28.0, 2)
+
+
+def _head_tail_in_return(
+    piece: Piece, theme: SeedTheme, return_start: float, span_bars: int
+) -> None:
+    import math
+
+    beats = piece.beats_per_bar
+    span_beats = span_bars * beats
+    theme_end = max(n.onset_beats + n.duration_beats for n in theme.notes)
+    statement = math.ceil(theme_end / beats) * beats
+    head = [n for n in theme.notes if n.onset_beats < 2 * beats]
+    tail = [n for n in theme.notes if n.onset_beats >= statement - 2 * beats - 1e-9]
+    assert head and tail
+    head_triples = {(n.pitch, n.onset_beats, n.duration_beats) for n in head}
+    tail_triples = {
+        (n.pitch, n.onset_beats - (statement - 2 * beats), n.duration_beats)
+        for n in tail
+    }
+    # Head literal at return start.
+    assert all(
+        any(
+            e.pitch == pitch
+            and abs(e.onset_beats - (return_start + onset)) < 1e-9
+            and e.duration_beats == duration
+            for e in piece.score_notes
+        )
+        for pitch, onset, duration in head_triples
+    )
+    # Tail literal at return end.
+    tail_base = return_start + span_beats - 2 * beats
+    assert all(
+        any(
+            e.pitch == pitch
+            and abs(e.onset_beats - (tail_base + onset)) < 1e-9
+            and e.duration_beats == duration
+            for e in piece.score_notes
+        )
+        for pitch, onset, duration in tail_triples
+    )
+    # Full verse is NOT stated literally (transformed reprise).
+    theme_triples = {(n.pitch, n.onset_beats, n.duration_beats) for n in theme.notes}
+    matched = [
+        e
+        for e in piece.score_notes
+        if return_start <= e.onset_beats < return_start + span_beats
+        and (e.pitch, e.onset_beats - return_start, e.duration_beats) in theme_triples
+    ]
+    assert len(matched) < len(theme.notes)
 
 
 def test_return_states_full_verse_without_overlap_or_truncation() -> None:
     theme = _quarter_theme(_major_walk(25), 4)  # 26-beat verse, 7-bar statement
     piece = _render_long_verse(theme, return_bars=8)
     assert piece.form[-1] == ("return", 8)
-    return_start = 14 * 4 + 4 * 4 + 4 * 4
-    _statement_copies(piece.score_notes, theme, float(return_start), 28.0, 1)
+    # intro 2 + recall 14 + doodle 4 + develop 4 = 24 bars before return.
+    return_start = float((2 + 14 + 4 + 4) * 4)
+    _head_tail_in_return(piece, theme, return_start, 8)
 
 
 def test_return_grows_to_fit_a_very_long_verse() -> None:
     theme = _quarter_theme(_major_walk(41), 4)  # ends at 42 beats -> 11 bars
     piece = _render_long_verse(theme, return_bars=8)
     assert piece.form[-1] == ("return", 11)
-    return_start = 22 * 4 + 4 * 4 + 4 * 4
-    _statement_copies(piece.score_notes, theme, float(return_start), 44.0, 1)
+    # intro 2 + recall 22 + doodle 4 + develop 4 = 32 bars before return.
+    return_start = float((2 + 22 + 4 + 4) * 4)
+    _head_tail_in_return(piece, theme, return_start, 11)
 
 
 def test_doodle_and_develop_quote_only_the_head_motive() -> None:
@@ -488,7 +541,8 @@ def test_triple_meter_renders_three_beat_bars_with_signature(
     theme = _quarter_theme(_major_walk(13), 3)  # ends at 14 beats -> 5-bar statement
     piece = _render_long_verse(theme, return_bars=8)
     assert piece.beats_per_bar == 3
-    assert piece.form[0] == ("recall", 10)
+    assert piece.form[0] == ("intro", 2)
+    assert piece.form[1] == ("recall", 10)
     start = 0
     for _, bars in piece.form:
         assert (start * 3) % 3 == 0

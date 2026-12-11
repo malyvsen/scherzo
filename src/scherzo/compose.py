@@ -590,6 +590,11 @@ def render_piece(
     pool = _MINOR_PROGRESSIONS if params.mode == "minor" else _MAJOR_PROGRESSIONS
     progression = tuple(pool[params.progression_idx % len(pool)])
     place(
+        _render_intro(params, progression, beats, rng, 2, bass_prev),
+        "intro",
+        2,
+    )
+    place(
         _render_recall(melody, params, scale, progression, rng, beats, bass_prev),
         "recall",
         recall_bars,
@@ -1171,29 +1176,54 @@ def _render_recall(
     beats_per_bar: int,
     bass_prev: int | None = None,
 ) -> list[NoteEvent]:
-    """Recall: the seed melody twice, second statement lifted and ornamented.
+    """Recall: the seed melody twice, second statement re-registered with new LH.
 
-    Each statement spans the verse end rounded up to whole bars, so long
-    verses never overlap themselves.
+    Melody pitches stay literal so the verse is recognizable; the second
+    statement varies registration/figuration/LH (chordal then flowing),
+    not just an octave lift.
     """
     statement = _melody_span(melody, beats_per_bar)
-    refrain = melody + [
+    bars = int(statement // beats_per_bar)
+    first_refrain = melody
+    second_refrain = [
         replace(note, onset_beats=note.onset_beats + statement) for note in melody
     ]
-    bars = int(statement // beats_per_bar)
-    events = _render_left_hand(
+    first_lh = _render_left_hand(
         scale,
         params.tonic,
         progression,
-        params.texture,
-        bars * 2,
+        "chordal",
+        bars,
         params.base_velocity,
         rng,
-        melody=refrain,
+        melody=first_refrain,
         beats_per_bar=beats_per_bar,
         section="recall",
         bass_prev=bass_prev,
     )
+    # Thread bass into the second statement's changed figuration.
+    last_start = (bars - 1) * beats_per_bar
+    last_basses = [
+        e.pitch
+        for e in first_lh
+        if last_start <= e.onset_beats < last_start + 0.5 and e.pitch < 60
+    ]
+    mid_bass = min(last_basses) if last_basses else bass_prev
+    second_lh = _render_left_hand(
+        scale,
+        params.tonic,
+        progression,
+        "flowing",
+        bars,
+        params.base_velocity,
+        rng,
+        melody=second_refrain,
+        beats_per_bar=beats_per_bar,
+        section="recall",
+        bass_prev=mid_bass,
+    )
+    second_lh = [replace(e, onset_beats=e.onset_beats + statement) for e in second_lh]
+    events = first_lh + second_lh
     for repeat in range(2):
         for i, note in enumerate(melody):
             position = (repeat * statement + note.onset_beats) / (2 * statement)
@@ -1357,7 +1387,7 @@ def _render_develop(
         scale,
         params.tonic,
         develop_progression,
-        params.texture,
+        "flowing",
         params.develop_bars,
         params.base_velocity,
         rng,
@@ -1433,58 +1463,96 @@ def _render_return(
     span_bars: int,
     bass_prev: int | None = None,
 ) -> list[NoteEvent]:
-    """Return appetite made audible: the seed restated, transformed, with final breadth."""
+    """Return as transformed reprise: head + developed middle + tail (cuts, no doubling)."""
     tender = params.base_velocity < 72
-    statements = _return_statements(params.return_bars)
     statement = _melody_span(melody, beats_per_bar)
-    refrain: list[NoteEvent] = []
-    for repeat in range(statements):
-        offset = repeat * statement
-        if offset >= span_bars * beats_per_bar:
-            break
-        refrain.extend(
-            replace(note, onset_beats=offset + note.onset_beats) for note in melody
-        )
-    events = _render_left_hand(
-        scale,
-        params.tonic,
-        progression,
-        "flowing" if tender else params.texture,
-        span_bars,
-        params.base_velocity + 4,
-        rng,
-        melody=refrain,
-        beats_per_bar=beats_per_bar,
-        section="return",
-        bass_prev=bass_prev,
-    )
-    lift = 12 if tender else 0
-    for repeat in range(statements):
-        offset = repeat * statement
-        if offset >= span_bars * beats_per_bar:
-            break
-        for note in melody:
-            events.append(
+    span_beats = span_bars * beats_per_bar
+    head = [n for n in melody if n.onset_beats < 2 * beats_per_bar]
+    tail_span = 2 * beats_per_bar
+    tail = [n for n in melody if n.onset_beats >= statement - tail_span - 1e-9]
+    tail_offset = span_beats - tail_span
+    middle_end = span_beats - tail_span
+    middle_start = min(2 * beats_per_bar, middle_end)
+    motto = _extract_motto(melody, beats_per_bar)
+    middle: list[NoteEvent] = []
+    cursor = float(middle_start)
+    seq_step = 1
+    slot = 0
+    while cursor < middle_end - 1e-9:
+        if slot % 3 == 0:
+            transformed = _transpose_motto(motto, seq_step, params.tonic, scale)
+        elif slot % 3 == 1:
+            transformed = _transpose_motto(
+                _invert_motto(motto, params.tonic, scale),
+                seq_step,
+                params.tonic,
+                scale,
+            )
+        else:
+            transformed = _transpose_motto(
+                _retrograde_motto(motto), seq_step, params.tonic, scale
+            )
+        for note in transformed:
+            onset = cursor + note.onset_beats
+            if onset >= middle_end:
+                break
+            middle.append(
                 replace(
                     note,
-                    pitch=note.pitch + lift,
-                    onset_beats=offset + note.onset_beats,
+                    onset_beats=onset,
                     velocity=_melody_velocity(params.base_velocity + 6, 0.5, rng),
                     sustain=True,
                     una_corda=tender and params.base_velocity < 60,
                 )
             )
-            if tender:
-                events.append(
-                    replace(
-                        note,
-                        pitch=note.pitch + lift - 12,
-                        onset_beats=offset + note.onset_beats,
-                        duration_beats=note.duration_beats,
-                        velocity=max(20, params.base_velocity - 18),
-                        sustain=True,
-                    )
-                )
+        cursor += 2 * beats_per_bar
+        seq_step += 1
+        slot += 1
+    refrain_melody = (
+        head
+        + middle
+        + [
+            replace(
+                n, onset_beats=n.onset_beats - (statement - tail_span) + tail_offset
+            )
+            for n in tail
+        ]
+    )
+    events = _render_left_hand(
+        scale,
+        params.tonic,
+        progression,
+        "flowing",
+        span_bars,
+        params.base_velocity + 4,
+        rng,
+        melody=refrain_melody,
+        beats_per_bar=beats_per_bar,
+        section="return",
+        bass_prev=bass_prev,
+    )
+    for note in head:
+        events.append(
+            replace(
+                note,
+                onset_beats=note.onset_beats,
+                velocity=_melody_velocity(params.base_velocity + 6, 0.5, rng),
+                sustain=True,
+                una_corda=tender and params.base_velocity < 60,
+            )
+        )
+    for note in middle:
+        events.append(note)
+    for note in tail:
+        events.append(
+            replace(
+                note,
+                onset_beats=note.onset_beats - (statement - tail_span) + tail_offset,
+                velocity=_melody_velocity(params.base_velocity + 6, 0.5, rng),
+                sustain=True,
+                una_corda=tender and params.base_velocity < 60,
+            )
+        )
     final_onset = span_bars * beats_per_bar - beats_per_bar
     last_start = final_onset
     last_basses = [
@@ -1530,6 +1598,30 @@ def _render_coda(
                 )
             )
     return events
+
+
+def _render_intro(
+    params: RealizedParams,
+    progression: tuple[int, ...],
+    beats_per_bar: int,
+    rng: np.random.Generator,
+    bars: int = 2,
+    bass_prev: int | None = None,
+) -> list[NoteEvent]:
+    """1-2-bar intro: soft tonic pedal opening into the recall."""
+    scale = _MINOR_SCALE if params.mode == "minor" else _MAJOR_SCALE
+    return _render_left_hand(
+        scale,
+        params.tonic,
+        progression,
+        "alberti",
+        bars,
+        params.base_velocity - 10,
+        rng,
+        beats_per_bar=beats_per_bar,
+        section="bridge",
+        bass_prev=bass_prev,
+    )
 
 
 def _render_bridge(
