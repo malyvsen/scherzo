@@ -1,13 +1,8 @@
-from pathlib import Path
-
 import numpy as np
 
-from scherzo.compose import Piece, compose
+from scherzo.compose import Piece
 from scherzo.perform import apply_timing, build_tempo_map
 from scherzo.score import NoteEvent
-from scherzo.seed import load_seed_theme
-
-FIXTURE = Path(__file__).parent / "fixtures" / "lullaby.mid"
 
 
 def _two_voice_pair(onset: float = 10.0) -> tuple[NoteEvent, ...]:
@@ -92,13 +87,6 @@ def test_loud_chord_spreads_25_to_40ms() -> None:
     assert 25.0 <= spread_ms <= 40.0
     # Highest earliest.
     assert timed[0].pitch == 67 or min(timed, key=lambda e: e.onset_beats).pitch == 67
-
-
-def test_same_seed_rerenders_identically() -> None:
-    theme = load_seed_theme(FIXTURE)
-    first, second = compose(theme, seed=11), compose(theme, seed=11)
-    assert first.events == second.events
-    assert first.tempo_map == second.tempo_map
 
 
 def test_melody_velocity_exceeds_accompaniment(lullaby_piece_11: Piece) -> None:

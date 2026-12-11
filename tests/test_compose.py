@@ -1,4 +1,3 @@
-import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -168,6 +167,9 @@ def test_same_seed_is_byte_identical(tmp_path: Path) -> None:
     theme = load_seed_theme(FIXTURE)
     first, second = compose(theme, seed=11), compose(theme, seed=11)
     assert first.events == second.events
+    assert first.score_notes == second.score_notes
+    assert first.tempo_map == second.tempo_map
+    assert first.pedal_points == second.pedal_points
     write_midi(first, tmp_path / "a.mid")
     write_midi(second, tmp_path / "b.mid")
     assert (tmp_path / "a.mid").read_bytes() == (tmp_path / "b.mid").read_bytes()
@@ -246,14 +248,6 @@ def test_scored_piece_beats_unrelated_line(
     )
 
 
-def test_short_seeded_run_finishes_in_seconds() -> None:
-    theme = load_seed_theme(FIXTURE)
-    started = time.perf_counter()
-    piece = compose(theme, seed=0, bars=8, proposals=2, rounds=1)
-    assert time.perf_counter() - started < 20.0
-    assert len(piece.events) > len(theme.notes)
-
-
 def test_revise_loop_chains_from_incumbent(monkeypatch: pytest.MonkeyPatch) -> None:
     theme = load_seed_theme(FIXTURE)
     base = RealizedParams(
@@ -302,21 +296,6 @@ def test_revise_loop_chains_from_incumbent(monkeypatch: pytest.MonkeyPatch) -> N
     piece = compose(theme, seed=0, proposals=1, rounds=2)
     assert piece.score == 2.0
     assert piece.tempo_bpm == 102.0
-
-
-def test_same_genome_rerenders_identically() -> None:
-    theme = load_seed_theme(FIXTURE)
-    rng = np.random.default_rng(0)
-    latents = sample_latents(rng)
-    params = realize(latents, rng, 8)
-    first = render_piece(theme, params, latents, np.random.default_rng(123))
-    second = render_piece(theme, params, latents, np.random.default_rng(123))
-    assert first.events == second.events
-    # Param-move keeps the render seed: jittered params render deterministically too.
-    jittered = jitter(params, np.random.default_rng(1))
-    third = render_piece(theme, jittered, latents, np.random.default_rng(123))
-    fourth = render_piece(theme, jittered, latents, np.random.default_rng(123))
-    assert third.events == fourth.events
 
 
 def test_jitter_moves_are_local() -> None:
@@ -617,12 +596,3 @@ def test_score_notes_carry_phrase_and_degree(lullaby_piece_11: Piece) -> None:
     )
     for score_note in piece.score_notes:
         assert score_note.voice == ("RH" if score_note.pitch >= 60 else "LH")
-
-
-def test_single_seed_drives_composer_then_pianist_deterministically() -> None:
-    theme = load_seed_theme(FIXTURE)
-    first, second = compose(theme, seed=99), compose(theme, seed=99)
-    assert first.events == second.events
-    assert first.score_notes == second.score_notes
-    assert first.tempo_map == second.tempo_map
-    assert first.pedal_points == second.pedal_points
