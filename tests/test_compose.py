@@ -13,6 +13,7 @@ from scherzo.compose import (
     NoteEvent,
     Piece,
     RealizedParams,
+    ScoreNote,
     _render_contrast,
     _render_develop,
     _render_doodle,
@@ -31,9 +32,9 @@ FIXTURE = Path(__file__).parent / "fixtures" / "lullaby.mid"
 
 # Golden MIDI bytes for the 4/4 lullaby fixture: recall/doodle/develop/return and
 # coda paths must stay byte-identical.
-_GOLDEN_COMPOSE_11 = "67694c136898a7e823816bdc79656c4aaf8598773d1165e3ae9b23556cc6a28e"
-_GOLDEN_RETURN_16 = "c10cb84e6d5a5fa65d14a6817224b27defaec128d78394393224e802193fa9ec"
-_GOLDEN_CODA = "e03f3c10349040f31d99732b18617bf072c371efd3ba3a0943fe21431999fd7f"
+_GOLDEN_COMPOSE_11 = "897c2e6ed8891f9a7c9babc77948e21ecbf62355037459dcb6e16cf890218cc9"
+_GOLDEN_RETURN_16 = "c396c40696523f475a6df80f6d45822c1066641d0e7b78fcfce66ddaedbbfafb"
+_GOLDEN_CODA = "c5ad4524e04b66b674d7c6bb78270008787a39698f5e39afa7c9625f840af788"
 
 DISCRETE_FIELDS = (
     "tonic",
@@ -114,7 +115,7 @@ def _major_walk(length: int) -> list[int]:
 
 
 def _statement_copies(
-    events: tuple[NoteEvent, ...],
+    events: tuple[NoteEvent, ...] | tuple[ScoreNote, ...],
     theme: SeedTheme,
     section_start: float,
     statement_beats: float,
@@ -401,7 +402,7 @@ def test_recall_states_full_verse_without_overlap_or_truncation() -> None:
     theme = _quarter_theme(_major_walk(25), 4)  # ends at 26 beats -> 7-bar statement
     piece = _render_long_verse(theme, return_bars=8)
     assert piece.form[0] == ("recall", 14)
-    _statement_copies(piece.events, theme, 0.0, 28.0, 2)
+    _statement_copies(piece.score_notes, theme, 0.0, 28.0, 2)
 
 
 def test_return_states_full_verse_without_overlap_or_truncation() -> None:
@@ -409,7 +410,7 @@ def test_return_states_full_verse_without_overlap_or_truncation() -> None:
     piece = _render_long_verse(theme, return_bars=8)
     assert piece.form[-1] == ("return", 8)
     return_start = 14 * 4 + 4 * 4 + 4 * 4
-    _statement_copies(piece.events, theme, float(return_start), 28.0, 1)
+    _statement_copies(piece.score_notes, theme, float(return_start), 28.0, 1)
 
 
 def test_return_grows_to_fit_a_very_long_verse() -> None:
@@ -417,7 +418,7 @@ def test_return_grows_to_fit_a_very_long_verse() -> None:
     piece = _render_long_verse(theme, return_bars=8)
     assert piece.form[-1] == ("return", 11)
     return_start = 22 * 4 + 4 * 4 + 4 * 4
-    _statement_copies(piece.events, theme, float(return_start), 44.0, 1)
+    _statement_copies(piece.score_notes, theme, float(return_start), 44.0, 1)
 
 
 def test_doodle_and_develop_quote_only_the_head_motive() -> None:
@@ -503,7 +504,7 @@ def test_triple_meter_renders_three_beat_bars_with_signature(
     assert numerators == {3}
     left_hand = [
         event
-        for event in piece.events
+        for event in piece.score_notes
         if event.pitch < 54 and event.sustain and event.onset_beats < 10 * 3
     ]
     assert left_hand
@@ -575,16 +576,19 @@ def test_smooth_playability_penalty() -> None:
 
 
 def test_constant_tempo_map_is_midi_byte_identical(tmp_path: Path) -> None:
+    from scherzo.compose import TempoMap
+
     theme = load_seed_theme(FIXTURE)
     piece = compose(theme, seed=11)
     assert piece.tempo_map is not None
-    assert piece.tempo_map.is_constant()
+    assert not piece.tempo_map.is_constant()
     assert piece.score_notes
     assert len(piece.score_notes) == len(piece.events)
     assert {note.voice for note in piece.score_notes} == {"RH", "LH"}
+    constant = replace(piece, tempo_map=TempoMap.constant(piece.tempo_bpm))
     plain = replace(piece, tempo_map=None, score_notes=(), pedal_points=())
     first, second = tmp_path / "map.mid", tmp_path / "plain.mid"
-    write_midi(piece, first)
+    write_midi(constant, first)
     write_midi(plain, second)
     assert first.read_bytes() == second.read_bytes()
     tempos = [
@@ -602,10 +606,11 @@ def test_score_notes_carry_phrase_and_degree() -> None:
     names = {name for name, _ in piece.form}
     assert {note.phrase for note in piece.score_notes} <= names
     assert all(note.degree in (0, 3, 4, 5, 2, 6) for note in piece.score_notes)
-    for score_note, event in zip(piece.score_notes, piece.events, strict=True):
-        assert score_note.pitch == event.pitch
-        assert score_note.onset_beats == event.onset_beats
-        assert score_note.voice == ("RH" if event.pitch >= 60 else "LH")
+    assert sorted(note.pitch for note in piece.score_notes) == sorted(
+        event.pitch for event in piece.events
+    )
+    for score_note in piece.score_notes:
+        assert score_note.voice == ("RH" if score_note.pitch >= 60 else "LH")
 
 
 def test_split_streams_are_deterministic_single_seed() -> None:

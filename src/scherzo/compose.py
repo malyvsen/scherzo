@@ -103,25 +103,18 @@ class TempoMap:
         )
 
     def bpm_at(self, beat: float) -> float:
+        """Stepwise tempo (holds until the next point) so audio matches MIDI."""
         if not self.points:
             raise ValueError("empty tempo map")
-        if len(self.points) == 1:
-            return self.points[0][1]
-        if beat <= self.points[0][0]:
-            return self.points[0][1]
-        for (left_beat, left_bpm), (right_beat, right_bpm) in itertools.pairwise(
-            self.points
-        ):
-            if beat <= right_beat:
-                span = right_beat - left_beat
-                if span <= 0:
-                    return right_bpm
-                weight = (beat - left_beat) / span
-                return left_bpm + weight * (right_bpm - left_bpm)
-        return self.points[-1][1]
+        current = self.points[0][1]
+        for point_beat, point_bpm in self.points:
+            if beat < point_beat:
+                break
+            current = point_bpm
+        return current
 
     def seconds_at(self, beat: float) -> float:
-        """Beat-to-seconds via slowness integration; exact for constant maps."""
+        """Beat-to-seconds via stepwise integration; exact for constant maps."""
         if not self.points:
             raise ValueError("empty tempo map")
         if self.is_constant():
@@ -129,25 +122,24 @@ class TempoMap:
             beat_seconds = 60.0 / bpm
             return beat * beat_seconds
         origin = self.points[0][0]
+        if beat < origin:
+            return -self._seconds_between(beat, origin)
         total = 0.0
         cursor = origin
-        cursor_slowness = 60.0 / self.bpm_at(cursor)
-        target = beat
-        for point_beat, _ in self.points[1:]:
+        current_bpm = self.points[0][1]
+        for point_beat, point_bpm in self.points[1:]:
             if point_beat <= cursor:
+                current_bpm = point_bpm
                 continue
-            segment_end = min(point_beat, target)
+            segment_end = min(point_beat, beat)
             if segment_end > cursor:
-                end_slowness = 60.0 / self.bpm_at(segment_end)
-                total += (segment_end - cursor) * (cursor_slowness + end_slowness) / 2.0
-                cursor, cursor_slowness = segment_end, end_slowness
-            if segment_end >= target:
+                total += (segment_end - cursor) * (60.0 / current_bpm)
+                cursor = segment_end
+            current_bpm = point_bpm
+            if cursor >= beat:
                 break
-        if target > cursor:
-            end_slowness = 60.0 / self.bpm_at(target)
-            total += (target - cursor) * (cursor_slowness + end_slowness) / 2.0
-        if target < origin:
-            return -self._seconds_between(target, origin)
+        if beat > cursor:
+            total += (beat - cursor) * (60.0 / current_bpm)
         return total
 
     def _seconds_between(self, start: float, end: float) -> float:
@@ -606,22 +598,27 @@ def render_piece(
         )
     else:
         place(_render_coda(params, progression, beats), "coda", 2)
-    score = score_breakdown(tuple(events), seed_theme)["total"]
-    # Pianist fork: successive draw from the same single-seed stream, taken
-    # after the score so the constant-map step stays byte-identical. Later
-    # steps shape timing/dynamics/pedal from this fork.
-    _pianist_seed = int(rng.integers(0, 2**63))
-    _ = np.random.default_rng(_pianist_seed)
-    tempo_map = TempoMap.constant(params.tempo_bpm)
+    form_tuple = tuple(form)
     score_notes = _score_notes_from_events(
-        tuple(events), tuple(form), beats, progression
+        tuple(events), form_tuple, beats, progression
     )
+    # Pianist fork: successive draw from the same single-seed stream, taken
+    # after the score so the score stays fixed. Timing lives in the tempo
+    # map plus small beat offsets so MIDI and audio agree.
+    from scherzo.perform import apply_timing
+
+    pianist_seed = int(rng.integers(0, 2**63))
+    pianist_rng = np.random.default_rng(pianist_seed)
+    timed_events, tempo_map = apply_timing(
+        tuple(events), form_tuple, beats, params.tempo_bpm, pianist_rng
+    )
+    score = score_breakdown(timed_events, seed_theme)["total"]
     return Piece(
-        events=tuple(events),
+        events=timed_events,
         tempo_bpm=params.tempo_bpm,
         tonic=params.tonic,
         mode=params.mode,
-        form=tuple(form),
+        form=form_tuple,
         latents=latents,
         score=score,
         beats_per_bar=beats,
