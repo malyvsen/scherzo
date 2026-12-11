@@ -214,9 +214,7 @@ def score_breakdown(events: tuple[NoteEvent, ...], seed: SeedTheme) -> dict[str,
     motivic = _motivic_score(events, seed)
     arc = _arc_score(events)
     voice = _voice_score(events)
-    total = 0.45 * motivic + 0.35 * arc + 0.20 * voice
-    if not _playable(events):
-        total = float("-inf")
+    total = 0.45 * motivic + 0.35 * arc + 0.20 * voice - _playability_penalty(events)
     return {"motivic": motivic, "arc": arc, "voice": voice, "total": total}
 
 
@@ -879,17 +877,48 @@ def _top_voice(events: tuple[NoteEvent, ...]) -> list[int]:
     return [by_onset[onset] for onset in sorted(by_onset)]
 
 
+def _melody_line(events: tuple[NoteEvent, ...]) -> list[int]:
+    """Sustained seed-register voices, max pitch per onset."""
+    filtered = tuple(event for event in events if event.sustain and event.pitch >= 54)
+    return _top_voice(filtered)
+
+
 def _bigrams(line: list[int]) -> list[tuple[int, int]]:
     steps = [b - a for a, b in itertools.pairwise(line)]
     return list(itertools.pairwise(steps))
 
 
+def _loop_penalty(piece_bigrams: list[tuple[int, int]]) -> float:
+    """Penalize long exact runs of the same interval-bigram."""
+    if len(piece_bigrams) < 4:
+        return 0.0
+    max_run, run = 1, 1
+    for prev, cur in itertools.pairwise(piece_bigrams):
+        run = run + 1 if cur == prev else 1
+        max_run = max(max_run, run)
+    if max_run < 4:
+        return 0.0
+    return min(0.9, 0.2 * (max_run - 3))
+
+
 def _motivic_score(events: tuple[NoteEvent, ...], seed: SeedTheme) -> float:
     seed_bigrams = set(_bigrams([note.pitch for note in seed.notes]))
-    piece_bigrams = _bigrams(_top_voice(events))
+    piece_bigrams = _bigrams(_melody_line(events))
     if not piece_bigrams or not seed_bigrams:
         return 0.0
-    return len(set(piece_bigrams) & seed_bigrams) / len(set(piece_bigrams))
+    piece_types = set(piece_bigrams)
+    shared = piece_types & seed_bigrams
+    if not shared:
+        return 0.0
+    precision = len(shared) / len(piece_types)
+    recall = len(shared) / len(seed_bigrams)
+    f1 = 2 * precision * recall / (precision + recall)
+    count = len(piece_types)
+    diversity = 0.0 if count <= 4 else (1.0 if count >= 8 else (count - 4) / 4.0)
+    return f1 * diversity * (1.0 - _loop_penalty(piece_bigrams))
+
+
+_ARCH_TEMPLATE = (0.1, 0.3, 0.5, 0.7, 0.9, 1.0, 0.6, 0.3)
 
 
 def _arc_score(events: tuple[NoteEvent, ...]) -> float:
@@ -897,44 +926,84 @@ def _arc_score(events: tuple[NoteEvent, ...]) -> float:
         return 0.0
     span = max(event.onset_beats for event in events) + BEATS_PER_BAR
     windows = 8
-    energy = [0.0] * windows
     counts = [0] * windows
+    pitch_sums = [0.0] * windows
+    velocity_sums = [0.0] * windows
     for event in events:
         window = min(windows - 1, int(event.onset_beats / span * windows))
-        energy[window] += event.velocity
         counts[window] += 1
-    mean_energy = [energy[w] / counts[w] if counts[w] else 0.0 for w in range(windows)]
-    rise = mean_energy[5] - mean_energy[1]
-    release = mean_energy[5] - mean_energy[7]
-    shape = float(
-        (1.0 / (1.0 + math.exp(-rise / 15.0)) + 1.0 / (1.0 + math.exp(-release / 15.0)))
-        / 2.0
+        pitch_sums[window] += event.pitch
+        velocity_sums[window] += event.velocity
+    total = sum(counts)
+    mean_pitch = sum(pitch_sums) / total if total else 60.0
+    mean_velocity = sum(velocity_sums) / total if total else 80.0
+    pitch_means = [
+        pitch_sums[w] / counts[w] if counts[w] else mean_pitch for w in range(windows)
+    ]
+    velocity_means = [
+        velocity_sums[w] / counts[w] if counts[w] else mean_velocity
+        for w in range(windows)
+    ]
+
+    def normalize(values: list[float]) -> list[float]:
+        low, high = min(values), max(values)
+        if high <= low:
+            return [0.5] * len(values)
+        return [(value - low) / (high - low) for value in values]
+
+    density = normalize([float(count) for count in counts])
+    pitch = normalize(pitch_means)
+    velocity = normalize(velocity_means)
+    energy = [
+        0.375 * d + 0.375 * p + 0.25 * v
+        for d, p, v in zip(density, pitch, velocity, strict=True)
+    ]
+    mean_energy = sum(energy) / windows
+    mean_template = sum(_ARCH_TEMPLATE) / windows
+    covariance = sum(
+        (value - mean_energy) * (target - mean_template)
+        for value, target in zip(energy, _ARCH_TEMPLATE, strict=True)
     )
-    contrast = min(1.0, max(0.0, (max(mean_energy) - min(mean_energy)) / 30.0))
-    return shape * contrast
+    variance = sum((value - mean_energy) ** 2 for value in energy)
+    template_variance = sum((target - mean_template) ** 2 for target in _ARCH_TEMPLATE)
+    if variance <= 0.0 or template_variance <= 0.0:
+        return 0.0
+    correlation = covariance / math.sqrt(variance * template_variance)
+    return max(0.0, correlation) * (max(energy) - min(energy))
 
 
 def _voice_score(events: tuple[NoteEvent, ...]) -> float:
-    line = _top_voice(events)
+    line = _melody_line(events)
     if len(line) < 2:
         return 0.0
     steps = [abs(b - a) for a, b in itertools.pairwise(line)]
+    mean_step = sum(steps) / len(steps)
+    if mean_step < 0.5:
+        base = 0.5 * (mean_step / 0.5)
+    elif mean_step < 2.0:
+        base = 0.5 + 0.5 * (mean_step - 0.5) / 1.5
+    elif mean_step < 4.0:
+        base = 1.0 - 0.2 * (mean_step - 2.0) / 2.0
+    elif mean_step < 6.0:
+        base = 0.8 - 0.3 * (mean_step - 4.0) / 2.0
+    else:
+        base = max(0.0, 0.5 - 0.1 * (mean_step - 6.0))
     leaps = sum(1 for step in steps if step > 12)
-    return float(1.0 / (1.0 + (sum(steps) / len(steps)) / 4.0) - leaps / len(steps))
+    return max(0.0, base - leaps / len(steps))
 
 
-def _playable(events: tuple[NoteEvent, ...]) -> bool:
-    if not events or any(
-        event.pitch < _PIANO_LO or event.pitch > _PIANO_HI for event in events
-    ):
-        return False
+def _playability_penalty(events: tuple[NoteEvent, ...]) -> float:
+    out_of_range = sum(
+        1 for event in events if event.pitch < _PIANO_LO or event.pitch > _PIANO_HI
+    )
     onsets = sorted({event.onset_beats for event in events})
-    return all(
-        sum(
+    over_dense = 0
+    for onset in onsets:
+        active = sum(
             1
             for event in events
             if event.onset_beats <= onset < event.onset_beats + event.duration_beats
         )
-        <= 12
-        for onset in onsets
-    )
+        if active > 12:
+            over_dense += 1
+    return 0.05 * out_of_range + 0.02 * over_dense
