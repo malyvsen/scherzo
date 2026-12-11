@@ -24,6 +24,11 @@ _MELODY_SPLIT = 60
 _LEAD_MS_LO, _LEAD_MS_HI = 5.0, 12.0
 _SPREAD_MS_LO, _SPREAD_MS_HI = 8.0, 15.0
 _SMOOTH_MS_STD = 3.5
+_ARCH_COEFF = 0.025
+_EASE_LO, _EASE_HI = 0.03, 0.05
+_RITENUTO = 0.08
+_CONTRAST_PRESS = 1.025
+_WANDER_COEFF = 0.008
 
 
 def build_tempo_map(
@@ -37,27 +42,20 @@ def build_tempo_map(
     total_beats = round(sum(bars for _, bars in form) * beats_per_bar)
     if total_beats <= 0:
         return TempoMap.constant(base_bpm)
-    ease_by_phrase = [float(rng.uniform(0.03, 0.05)) for _ in spans]
+    ease_by_phrase = [float(rng.uniform(_EASE_LO, _EASE_HI)) for _ in spans]
     raw = rng.normal(0.0, 1.0, total_beats + 1)
-    smooth = _smooth_series(raw)
+    smooth = _smooth_boxcar(raw)
     # Per-beat ease and contrast envelopes, boxcar-smoothed so phrase
-    # boundaries crossfade over a few beats instead of stepping ~10%.
-    ease_per_beat = np.array(
-        [
-            ease_by_phrase[span_index(spans, float(beat))]
-            for beat in range(total_beats + 1)
-        ],
-        dtype=np.float64,
-    )
-    ease_envelope = _smooth_envelope(ease_per_beat)
-    contrast_per_beat = np.array(
-        [
-            1.025 if spans[span_index(spans, float(beat))][2] == "contrast" else 1.0
-            for beat in range(total_beats + 1)
-        ],
-        dtype=np.float64,
-    )
-    contrast_envelope = _smooth_envelope(contrast_per_beat)
+    # boundaries crossfade over a few beats instead of stepping.
+    ease_per_beat = np.zeros(total_beats + 1, dtype=np.float64)
+    contrast_per_beat = np.ones(total_beats + 1, dtype=np.float64)
+    for idx, (start, end, name) in enumerate(spans):
+        low, high = round(start), round(end)
+        ease_per_beat[low : high + 1] = ease_by_phrase[idx]
+        if name == "contrast":
+            contrast_per_beat[low : high + 1] = _CONTRAST_PRESS
+    ease_envelope = _smooth_boxcar(ease_per_beat)
+    contrast_envelope = _smooth_boxcar(contrast_per_beat)
     points: list[tuple[float, float]] = []
     for beat in range(total_beats + 1):
         span_idx = span_index(spans, float(beat))
@@ -66,11 +64,11 @@ def build_tempo_map(
         position = min(1.0, max(0.0, (beat - start) / length))
         arch = math.sin(math.pi * position)
         ease = float(ease_envelope[beat])
-        factor = 1.0 + 0.025 * arch - ease * (1.0 - arch)
+        factor = 1.0 + _ARCH_COEFF * arch - ease * (1.0 - arch)
         if span_idx == len(spans) - 1:
-            factor *= 1.0 - 0.08 * position
+            factor *= 1.0 - _RITENUTO * position
         factor *= float(contrast_envelope[beat])
-        factor *= 1.0 + 0.008 * smooth[beat]
+        factor *= 1.0 + _WANDER_COEFF * smooth[beat]
         factor = min(1.35, max(0.60, factor))
         points.append((float(beat), float(base_bpm * factor)))
     return TempoMap(points=tuple(points))
@@ -283,20 +281,8 @@ def build_pedal_points(
     return tuple(points)
 
 
-def _smooth_series(raw: np.ndarray) -> np.ndarray:
-    """Two-pass boxcar so adjacent tempo points move together."""
-    kernel = np.array([0.25, 0.5, 0.25])
-    first = np.convolve(raw, kernel, mode="same")
-    return np.convolve(first, kernel, mode="same")
-
-
-def _smooth_envelope(values: np.ndarray) -> np.ndarray:
-    """Two-pass boxcar with edge replication so constants stay constant.
-
-    Plain ``same`` convolution zero-pads, which would drag the ease and
-    contrast envelopes down at the piece edges; replicating the edge keeps
-    phrase-boundary crossfades interior-only.
-    """
+def _smooth_boxcar(values: np.ndarray) -> np.ndarray:
+    """Two-pass boxcar with edge replication so the ends stay level."""
     kernel = np.array([0.25, 0.5, 0.25])
     first = np.convolve(np.pad(values, 1, mode="edge"), kernel, mode="valid")
     return np.convolve(np.pad(first, 1, mode="edge"), kernel, mode="valid")
@@ -316,13 +302,8 @@ def _smooth_offset_series(
     controls_ms = rng.normal(0.0, _SMOOTH_MS_STD, count)
     result: list[float] = []
     for event in events:
-        position = event.onset_beats / controls_every
-        left = math.floor(position)
-        right = min(count - 1, left + 1)
-        weight = position - left
-        left = max(0, min(count - 1, left))
-        ms = (1.0 - weight) * float(controls_ms[left]) + weight * float(
-            controls_ms[right]
+        ms = _interpolated_control(
+            controls_ms, event.onset_beats, controls_every, count
         )
         bpm = tempo_map.bpm_at(event.onset_beats)
         result.append(ms * bpm / 60000.0)

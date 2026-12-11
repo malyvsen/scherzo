@@ -61,7 +61,7 @@ def test_timing_offsets_are_smooth() -> None:
         played.onset_beats - plain.onset_beats for played, plain in zip(timed, line)
     ]
     diffs = [abs(b - a) for a, b in itertools.pairwise(deltas)]
-    # Correlated wander plus intentional asynchrony stays well under a twentieth.
+    # Correlated wander plus intentional asynchrony stays under 0.05 beats.
     assert max(diffs) < 0.05
 
 
@@ -77,7 +77,7 @@ def test_melody_leads_bass_on_shared_onsets() -> None:
     assert 5.0 <= lead_ms <= 12.0
 
 
-def test_loud_chord_spreads_25_to_40ms() -> None:
+def test_loud_chord_spreads_subtly_highest_first() -> None:
     chord = (
         NoteEvent(pitch=60, onset_beats=10.0, duration_beats=1.0, velocity=110),
         NoteEvent(pitch=64, onset_beats=10.0, duration_beats=1.0, velocity=110),

@@ -24,6 +24,7 @@ logger = logging.getLogger(__name__)
 
 _TAIL_SECONDS = 2.0
 _DAMP_SECONDS = 0.25
+# Short ring and quiet sympathetic wash keep sustained harmony clear.
 _MAX_RING_SECONDS = 3.5
 _WASH_GAIN = 0.04
 _HARM_GAIN = 0.025
