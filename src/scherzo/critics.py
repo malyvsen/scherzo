@@ -54,8 +54,10 @@ def score_breakdown(
 ) -> dict[str, float]:
     """Split critics: composer (motivic, arc, voice, cadence, bass, counterpoint).
 
-    Pianist (tempo, dynamics, pedal) plus anti-MIDI (repetition, grid, flat)
-    and per-hand playability. Extra info defaults to neutral for fixtures.
+    Pianist (tempo, dynamics, pedal) plus anti-MIDI (repetition, grid, flat),
+    per-hand playability, and a soft exposure preference for a bedded
+    sotto-voce tune (covered above and below, small velocity gap, no lead).
+    Extra info defaults to neutral for fixtures.
     """
     beats = beats_per_bar if beats_per_bar is not None else seed.beats_per_bar
     motivic = _motivic_score(events, seed)
@@ -72,6 +74,7 @@ def score_breakdown(
     anti_repetition = _anti_repetition(events)
     grid_quant = _grid_quantization(events)
     flat_vel = _flat_velocity(events)
+    exposure = _exposure_score(events)
     playability = _playability_penalty(
         events, score_notes if score_notes is not None else None
     )
@@ -85,6 +88,7 @@ def score_breakdown(
         + 0.05 * tempo_smooth
         + 0.05 * dynamic_shape
         + 0.05 * pedal_clarity
+        + 0.10 * exposure
         - playability
         - (0.10 * anti_repetition + 0.05 * grid_quant + 0.05 * flat_vel)
     )
@@ -98,6 +102,7 @@ def score_breakdown(
         "tempo": tempo_smooth,
         "dynamics": dynamic_shape,
         "pedal": pedal_clarity,
+        "exposure": exposure,
         "anti_repetition": anti_repetition,
         "grid": grid_quant,
         "flat": flat_vel,
@@ -384,6 +389,85 @@ def _voice_score(events: tuple[NoteEvent, ...]) -> float:
         base = max(0.0, 0.5 - 0.1 * (mean_step - 6.0))
     leaps = sum(1 for step in steps if step > 12)
     return max(0.0, base - leaps / len(steps))
+
+
+def _exposure_score(events: tuple[NoteEvent, ...]) -> float:
+    """Bedded sotto-voce blend: covered above and below, small gap, no lead.
+
+    Melody identity is the loudest sustained voice per onset cluster (not the
+    max pitch), so a middle-register tune covered by softer notes above still
+    reads as the tune. Close cover above (a third/sixth, not an octave
+    doubling) counts; any note below counts. Velocity peaks at a small
+    positive gap and timing peaks at no systematic lead.
+    """
+    if len(events) < 2:
+        return 0.0
+    ordered = sorted(events, key=lambda e: e.onset_beats)
+    clusters: list[list[NoteEvent]] = []
+    current: list[NoteEvent] = []
+    current_start = 0.0
+    for event in ordered:
+        if not current or event.onset_beats - current_start <= 0.06:
+            if not current:
+                current_start = event.onset_beats
+            current.append(event)
+        else:
+            clusters.append(current)
+            current = [event]
+            current_start = event.onset_beats
+    if current:
+        clusters.append(current)
+
+    above_hits, below_hits, non_top, gaps, leads = 0, 0, 0, [], []
+    scored = 0
+    for cluster in clusters:
+        if len(cluster) < 2:
+            continue
+        sustained = [e for e in cluster if e.sustain]
+        if not sustained:
+            continue
+        top_velocity = max(e.velocity for e in sustained)
+        candidates = [e for e in sustained if e.velocity == top_velocity]
+        melody = min(candidates, key=lambda e: e.pitch)
+        others = [e for e in cluster if e is not melody]
+        if not others:
+            continue
+        scored += 1
+        if any(0 < e.pitch - melody.pitch <= 9 for e in cluster if e is not melody):
+            above_hits += 1
+        if any(e.pitch < melody.pitch for e in cluster if e is not melody):
+            below_hits += 1
+        if melody.pitch < max(e.pitch for e in cluster):
+            non_top += 1
+        mean_other = sum(e.velocity for e in others) / len(others)
+        gaps.append(melody.velocity - mean_other)
+        median_other = sorted(e.onset_beats for e in others)[len(others) // 2]
+        leads.append(median_other - melody.onset_beats)
+    if scored == 0:
+        return 0.0
+    cover_above = above_hits / scored
+    cover_below = below_hits / scored
+    non_top_share = non_top / scored
+    mean_gap = sum(gaps) / len(gaps)
+    if mean_gap <= 0.0:
+        velocity_blend = 0.0
+    elif mean_gap < 2.0:
+        velocity_blend = mean_gap / 2.0
+    elif mean_gap <= 8.0:
+        velocity_blend = 1.0
+    elif mean_gap < 20.0:
+        velocity_blend = 1.0 - (mean_gap - 8.0) / 12.0
+    else:
+        velocity_blend = 0.0
+    mean_lead = sum(leads) / len(leads)
+    timing_blend = max(0.0, 1.0 - abs(mean_lead) / 0.05)
+    return (
+        0.30 * cover_above
+        + 0.20 * cover_below
+        + 0.25 * velocity_blend
+        + 0.15 * non_top_share
+        + 0.10 * timing_blend
+    )
 
 
 def _playability_penalty(
