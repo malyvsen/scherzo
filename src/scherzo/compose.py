@@ -604,17 +604,21 @@ def render_piece(
     )
     # Pianist fork: successive draw from the same single-seed stream, taken
     # after the score so the score stays fixed. Timing lives in the tempo
-    # map plus small beat offsets so MIDI and audio agree.
-    from scherzo.perform import apply_timing
+    # map plus small beat offsets so MIDI and audio agree; dynamics voice
+    # the fixed score hierarchically.
+    from scherzo.perform import apply_dynamics_and_articulation, apply_timing
 
     pianist_seed = int(rng.integers(0, 2**63))
     pianist_rng = np.random.default_rng(pianist_seed)
     timed_events, tempo_map = apply_timing(
         tuple(events), form_tuple, beats, params.tempo_bpm, pianist_rng
     )
-    score = score_breakdown(timed_events, seed_theme)["total"]
+    performed = apply_dynamics_and_articulation(
+        timed_events, form_tuple, beats, params.base_velocity, pianist_rng
+    )
+    score = score_breakdown(performed, seed_theme)["total"]
     return Piece(
-        events=timed_events,
+        events=performed,
         tempo_bpm=params.tempo_bpm,
         tonic=params.tonic,
         mode=params.mode,

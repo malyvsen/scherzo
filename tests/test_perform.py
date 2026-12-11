@@ -101,3 +101,85 @@ def test_same_seed_rerenders_identically() -> None:
     first, second = compose(theme, seed=11), compose(theme, seed=11)
     assert first.events == second.events
     assert first.tempo_map == second.tempo_map
+
+
+def test_melody_velocity_exceeds_accompaniment() -> None:
+    from scherzo.perform import apply_dynamics_and_articulation
+
+    theme = load_seed_theme(FIXTURE)
+    piece = compose(theme, seed=11)
+    # Re-voice the timed score to isolate the pianist's hierarchy.
+    timed = tuple(
+        NoteEvent(
+            pitch=note.pitch,
+            onset_beats=note.onset_beats,
+            duration_beats=note.duration_beats,
+            velocity=80,
+            sustain=note.sustain,
+            una_corda=note.una_corda,
+        )
+        for note in piece.score_notes
+    )
+    voiced = apply_dynamics_and_articulation(
+        timed, piece.form, piece.beats_per_bar, 80, np.random.default_rng(0)
+    )
+    melody = [e.velocity for e in voiced if e.pitch >= 60]
+    accompaniment = [e.velocity for e in voiced if e.pitch < 60]
+    assert melody and accompaniment
+    assert sum(melody) / len(melody) > sum(accompaniment) / len(accompaniment) + 5.0
+
+
+def test_downbeats_exceed_weak_beats() -> None:
+    theme = load_seed_theme(FIXTURE)
+    piece = compose(theme, seed=11)
+    beats = piece.beats_per_bar
+    down = [
+        e.velocity
+        for e in piece.events
+        if min(e.onset_beats % beats, beats - e.onset_beats % beats) < 0.12
+    ]
+    weak = [
+        e.velocity
+        for e in piece.events
+        if min(e.onset_beats % beats, beats - e.onset_beats % beats) >= 0.12
+    ]
+    assert down and weak
+    assert sum(down) / len(down) > sum(weak) / len(weak)
+
+
+def test_dynamic_range_wider_but_peak_guarded() -> None:
+    theme = load_seed_theme(FIXTURE)
+    piece = compose(theme, seed=11)
+    velocities = [e.velocity for e in piece.events]
+    assert max(velocities) <= 120
+    assert min(velocities) >= 20
+    assert max(velocities) - min(velocities) > 15
+
+
+def test_articulation_legato_vs_detached() -> None:
+    from scherzo.perform import phrase_spans
+
+    theme = load_seed_theme(FIXTURE)
+    piece = compose(theme, seed=11)
+    spans = phrase_spans(piece.form, piece.beats_per_bar)
+
+    def phrase_of(onset: float) -> str:
+        for start, end, name in spans:
+            if onset < end:
+                return name
+        return spans[-1][2]
+
+    by_phrase: dict[str, list[float]] = {}
+    score_by_phrase: dict[str, list[float]] = {}
+    for event in piece.events:
+        by_phrase.setdefault(phrase_of(event.onset_beats), []).append(
+            event.duration_beats
+        )
+    for note in piece.score_notes:
+        score_by_phrase.setdefault(note.phrase, []).append(note.duration_beats)
+
+    def mean(values: list[float]) -> float:
+        return sum(values) / len(values)
+
+    assert mean(by_phrase["recall"]) > mean(score_by_phrase["recall"])
+    assert mean(by_phrase["doodle"]) < mean(score_by_phrase["doodle"])

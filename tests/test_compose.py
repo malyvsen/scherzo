@@ -32,9 +32,9 @@ FIXTURE = Path(__file__).parent / "fixtures" / "lullaby.mid"
 
 # Golden MIDI bytes for the 4/4 lullaby fixture: recall/doodle/develop/return and
 # coda paths must stay byte-identical.
-_GOLDEN_COMPOSE_11 = "897c2e6ed8891f9a7c9babc77948e21ecbf62355037459dcb6e16cf890218cc9"
-_GOLDEN_RETURN_16 = "c396c40696523f475a6df80f6d45822c1066641d0e7b78fcfce66ddaedbbfafb"
-_GOLDEN_CODA = "c5ad4524e04b66b674d7c6bb78270008787a39698f5e39afa7c9625f840af788"
+_GOLDEN_COMPOSE_11 = "501d0ed898fe1889636d6ce2224f8d87c0ba20630c9078ce69f0650ec4638557"
+_GOLDEN_RETURN_16 = "d88b9a1d02ee53f638b39332e00c47cde30edee44b20b775ab6c5336950cb344"
+_GOLDEN_CODA = "e17f4f2295912f6c81f01aa43038e9feef3b76e06bd26dc53556af42e5cf8556"
 
 DISCRETE_FIELDS = (
     "tonic",

@@ -117,6 +117,91 @@ def apply_timing(
     return tuple(timed), tempo_map
 
 
+_SECTION_OFFSET = {
+    "recall": 0.0,
+    "doodle": -3.0,
+    "contrast": 25.0,
+    "develop": 0.0,
+    "return": 2.0,
+    "coda": 5.0,
+}
+
+_SMOOTH_VEL_STD = 2.5
+
+
+def apply_dynamics_and_articulation(
+    events: tuple[NoteEvent, ...] | list[NoteEvent],
+    form: tuple[tuple[str, int], ...],
+    beats_per_bar: int,
+    base_velocity: int,
+    rng: np.random.Generator,
+) -> tuple[NoteEvent, ...]:
+    """Hierarchical dynamics plus legato/detached touch; correlated, peak-guarded."""
+    spans = phrase_spans(form, beats_per_bar)
+    total_beats = sum(bars for _, bars in form) * beats_per_bar
+    count = round(total_beats // 2.0) + 2
+    controls = rng.normal(0.0, _SMOOTH_VEL_STD, count)
+    melody_boost = float(rng.uniform(8.0, 12.0))
+    next_is_contrast = {
+        idx: (spans[idx + 1][2] == "contrast" if idx + 1 < len(spans) else False)
+        for idx in range(len(spans))
+    }
+    shaped: list[NoteEvent] = []
+    for event in events:
+        span_idx = _span_index(spans, event.onset_beats)
+        start, end, name = spans[span_idx] if spans else (0.0, 1.0, "")
+        length = max(1e-6, end - start)
+        position = min(1.0, max(0.0, (event.onset_beats - start) / length))
+        arch = math.sin(math.pi * position)
+        swell = 6.0 * arch
+        beat_pos = event.onset_beats % beats_per_bar if beats_per_bar else 0.0
+        near_downbeat = min(beat_pos, beats_per_bar - beat_pos) < 0.12
+        near_half = abs(beat_pos - 2.0) < 0.12 if beats_per_bar == 4 else False
+        metric = 5.0 if near_downbeat else (3.0 if near_half else 0.0)
+        is_melody = event.pitch >= _MELODY_SPLIT
+        voice = melody_boost / 2.0 if is_melody else -melody_boost / 2.0
+        bass = 4.0 if (not is_melody and near_downbeat) else 0.0
+        section = _SECTION_OFFSET.get(name, 0.0)
+        crescendo = 0.0
+        if name == "contrast":
+            crescendo = 10.0 * position
+        elif next_is_contrast.get(span_idx, False):
+            crescendo = 6.0 * position
+        smooth = _interpolated_control(controls, event.onset_beats, 2.0, count)
+        raw = (
+            base_velocity + section + swell + metric + voice + bass + crescendo + smooth
+        )
+        velocity = int(min(120, max(20, round(raw))))
+        duration = event.duration_beats
+        if name in ("recall", "return") and is_melody:
+            duration = min(duration * 1.3, duration + 0.4)
+        elif name in ("doodle", "contrast"):
+            duration = max(0.1, duration * 0.7)
+        shaped.append(
+            NoteEvent(
+                pitch=event.pitch,
+                onset_beats=event.onset_beats,
+                duration_beats=duration,
+                velocity=velocity,
+                sustain=event.sustain,
+                una_corda=event.una_corda,
+            )
+        )
+    shaped.sort(key=lambda e: (e.onset_beats, e.pitch))
+    return tuple(shaped)
+
+
+def _interpolated_control(
+    controls: np.ndarray, beat: float, every: float, count: int
+) -> float:
+    position = beat / every
+    left = math.floor(position)
+    right = min(count - 1, left + 1)
+    weight = position - left
+    left = max(0, min(count - 1, left))
+    return float((1.0 - weight) * controls[left] + weight * controls[right])
+
+
 def _span_index(spans: list[tuple[float, float, str]], beat: float) -> int:
     for idx, (start, end, _) in enumerate(spans):
         if beat < end or idx == len(spans) - 1:
