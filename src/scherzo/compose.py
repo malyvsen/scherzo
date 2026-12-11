@@ -57,6 +57,7 @@ class RealizedParams:
     base_velocity: int
     texture: str  # "alberti" | "flowing" | "chordal"
     ornament_density: float
+    progression_idx: int
 
 
 @dataclass(frozen=True)
@@ -244,8 +245,7 @@ def realize(
     latents: GlobalLatent, rng: np.random.Generator, bars: int | None
 ) -> RealizedParams:
     """Turn character into a concrete plan; section presence is appetite-driven."""
-    fifths = (10, 3, 8, 1, 5, 0, 7, 2, 6, 11, 4, 9)  # flat side first
-    tonic = fifths[min(11, max(0, int(len(fifths) // 2 + latents.key_side * 2.2)))]
+    tonic = _FIFTHS[min(11, max(0, int(len(_FIFTHS) // 2 + latents.key_side * 2.2)))]
     minor_probability = 1.0 / (1.0 + math.exp(-latents.storm))
     mode = "minor" if rng.random() < minor_probability else "major"
     tempo_bpm = float(
@@ -281,6 +281,7 @@ def realize(
         base_velocity=base_velocity,
         texture=texture,
         ornament_density=ornament_density,
+        progression_idx=int(rng.integers(0, 3)),
     )
 
 
@@ -290,22 +291,81 @@ def _is_param_move(rng: np.random.Generator) -> bool:
 
 
 def jitter(params: RealizedParams, rng: np.random.Generator) -> RealizedParams:
-    """Small local revision: voicing-level perturbations, form stays put."""
+    """Small local revision: continuous tweaks plus at most one discrete step.
+
+    Continuous fields (tempo, velocity, ornament) always move within the prior
+    bounds. Discrete fields (texture, tonic, mode, form lengths, progression)
+    move exclusively: a single roll picks at most one, so most proposals differ
+    from their parent in one controlled way under a shared render seed.
+    """
+    tempo_bpm = params.tempo_bpm * float(rng.uniform(0.985, 1.015))
+    base_velocity = int(
+        min(110, max(40, params.base_velocity + int(rng.integers(-5, 6))))
+    )
+    ornament_density = float(
+        min(0.6, max(0.0, params.ornament_density + float(rng.uniform(-0.05, 0.05))))
+    )
     textures = ["alberti", "flowing", "chordal"]
-    texture = str(rng.choice(textures)) if rng.random() < 0.25 else params.texture
+    tonic, mode = params.tonic, params.mode
+    contrast_bars, return_bars, develop_bars = (
+        params.contrast_bars,
+        params.return_bars,
+        params.develop_bars,
+    )
+    texture, progression_idx = params.texture, params.progression_idx
+
+    roll = float(rng.random())
+    if roll < 0.25:
+        texture = str(rng.choice(textures))
+    elif roll < 0.32:
+        idx = _FIFTHS.index(params.tonic)
+        if idx <= 0:
+            idx = 1
+        elif idx >= len(_FIFTHS) - 1:
+            idx = len(_FIFTHS) - 2
+        else:
+            idx += 1 if rng.random() < 0.5 else -1
+        tonic = _FIFTHS[idx]
+    elif roll < 0.35:
+        mode = "minor" if params.mode == "major" else "major"
+    elif roll < 0.40:
+        contrast_bars = _step_form_level(params.contrast_bars, rng)
+    elif roll < 0.45:
+        return_bars = _step_form_level(params.return_bars, rng)
+    elif roll < 0.50:
+        if params.develop_bars <= 4:
+            develop_bars = params.develop_bars + 4
+        elif params.develop_bars >= 64:
+            develop_bars = params.develop_bars - 4
+        else:
+            develop_bars = params.develop_bars + (4 if rng.random() < 0.5 else -4)
+        develop_bars = min(64, max(4, develop_bars))
+    elif roll < 0.55:
+        choices = [i for i in range(3) if i != params.progression_idx]
+        progression_idx = int(rng.choice(choices))
+
     return replace(
         params,
-        tempo_bpm=params.tempo_bpm * float(rng.uniform(0.985, 1.015)),
-        base_velocity=int(
-            min(110, max(40, params.base_velocity + int(rng.integers(-5, 6))))
-        ),
+        tonic=tonic,
+        mode=mode,
+        tempo_bpm=tempo_bpm,
+        contrast_bars=contrast_bars,
+        return_bars=return_bars,
+        develop_bars=develop_bars,
+        base_velocity=base_velocity,
         texture=texture,
-        ornament_density=float(
-            min(
-                0.6, max(0.0, params.ornament_density + float(rng.uniform(-0.05, 0.05)))
-            )
-        ),
+        ornament_density=ornament_density,
+        progression_idx=progression_idx,
     )
+
+
+def _step_form_level(current: int, rng: np.random.Generator) -> int:
+    """Single step within the allowed {0, 8, 16} form levels."""
+    if current <= _FORM_LEVELS[0]:
+        return _FORM_LEVELS[1]
+    if current >= _FORM_LEVELS[-1]:
+        return _FORM_LEVELS[1]
+    return _FORM_LEVELS[0] if rng.random() < 0.5 else _FORM_LEVELS[2]
 
 
 def render_piece(
@@ -330,7 +390,11 @@ def render_piece(
         form.append((name, length))
         bar += length
 
-    progression = _choose_progression(params.mode, rng)
+    progression = tuple(
+        (_MINOR_PROGRESSIONS if params.mode == "minor" else _MAJOR_PROGRESSIONS)[
+            params.progression_idx % 3
+        ]
+    )
     place(_render_recall(melody, params, scale, progression, rng), "recall", 8)
     place(_render_doodle(melody, params, scale, progression, rng), "doodle", 4)
     if params.contrast_bars:
@@ -367,19 +431,16 @@ def render_piece(
 _MAJOR_SCALE = (0, 2, 4, 5, 7, 9, 11)
 _MINOR_SCALE = (0, 2, 3, 5, 7, 8, 10)
 _TONIC_NAMES = ("C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B")
+_FIFTHS = (10, 3, 8, 1, 5, 0, 7, 2, 6, 11, 4, 9)  # flat side first
 
 _MAJOR_PROGRESSIONS = ((0, 4, 5, 3), (0, 5, 3, 4), (5, 3, 0, 4))
 _MINOR_PROGRESSIONS = ((0, 5, 2, 6), (0, 3, 5, 4), (0, 6, 2, 4))
+_FORM_LEVELS = (0, 8, 16)
 
 
 def tonic_name(tonic: int) -> str:
     """Pitch-class name of a tonic (0-11), flat-spelled like the key signatures we write."""
     return _TONIC_NAMES[tonic % 12]
-
-
-def _choose_progression(mode: str, rng: np.random.Generator) -> tuple[int, ...]:
-    pool = _MINOR_PROGRESSIONS if mode == "minor" else _MAJOR_PROGRESSIONS
-    return tuple(pool[int(rng.integers(len(pool)))])
 
 
 def _seed_degree(pitch: int) -> int:

@@ -130,6 +130,7 @@ def test_revise_loop_chains_from_incumbent(monkeypatch) -> None:
         base_velocity=80,
         texture="alberti",
         ornament_density=0.15,
+        progression_idx=0,
     )
     first = replace(base, tempo_bpm=101.0)
     second = replace(base, tempo_bpm=102.0)
@@ -177,3 +178,85 @@ def test_same_genome_rerenders_identically() -> None:
     third = render_piece(theme, jittered, latents, np.random.default_rng(123))
     fourth = render_piece(theme, jittered, latents, np.random.default_rng(123))
     assert third.events == fourth.events
+
+
+def test_jitter_moves_are_local() -> None:
+    rng = np.random.default_rng(0)
+    latents = sample_latents(rng)
+    params = realize(latents, rng, 8)
+    seen = set()
+    for trial in range(500):
+        trial_rng = np.random.default_rng(trial)
+        moved = jitter(params, trial_rng)
+        discrete = sum(
+            [
+                moved.tonic != params.tonic,
+                moved.mode != params.mode,
+                moved.contrast_bars != params.contrast_bars,
+                moved.return_bars != params.return_bars,
+                moved.develop_bars != params.develop_bars,
+                moved.texture != params.texture,
+                moved.progression_idx != params.progression_idx,
+            ]
+        )
+        assert discrete <= 1
+        assert 0.984 <= moved.tempo_bpm / params.tempo_bpm <= 1.016
+        assert abs(moved.base_velocity - params.base_velocity) <= 5
+        assert 40 <= moved.base_velocity <= 110
+        assert abs(moved.ornament_density - params.ornament_density) <= 0.051
+        assert 0.0 <= moved.ornament_density <= 0.6
+        assert moved.contrast_bars in (0, 8, 16)
+        assert moved.return_bars in (0, 8, 16)
+        assert 4 <= moved.develop_bars <= 64
+        assert moved.progression_idx in (0, 1, 2)
+        for field in (
+            "tonic",
+            "mode",
+            "contrast_bars",
+            "return_bars",
+            "develop_bars",
+            "texture",
+            "progression_idx",
+        ):
+            if getattr(moved, field) != getattr(params, field):
+                seen.add(field)
+    assert {"tonic", "mode", "texture", "progression_idx"} <= seen
+    assert seen & {"contrast_bars", "return_bars", "develop_bars"}
+
+
+def test_param_move_preserves_piece_neighbourhood() -> None:
+    theme = load_seed_theme(FIXTURE)
+    rng = np.random.default_rng(0)
+    latents = sample_latents(rng)
+    params = realize(latents, rng, 8)
+
+    def overlap(a, b) -> float:
+        first = {(round(e.onset_beats, 6), e.pitch) for e in a.events}
+        second = {(round(e.onset_beats, 6), e.pitch) for e in b.events}
+        return len(first & second) / max(len(first), len(second))
+
+    base = render_piece(theme, params, latents, np.random.default_rng(123))
+    independent = render_piece(theme, params, latents, np.random.default_rng(456))
+    independent_overlap = overlap(base, independent)
+    for trial in range(50):
+        candidate = jitter(params, np.random.default_rng(1000 + trial))
+        if all(
+            getattr(candidate, field) == getattr(params, field)
+            for field in (
+                "tonic",
+                "mode",
+                "contrast_bars",
+                "return_bars",
+                "develop_bars",
+                "texture",
+                "progression_idx",
+            )
+        ):
+            neighbour = render_piece(
+                theme, candidate, latents, np.random.default_rng(123)
+            )
+            break
+    else:
+        raise AssertionError("no continuous-only jitter in 50 trials")
+    assert overlap(base, neighbour) > 0.9
+    assert overlap(base, neighbour) > independent_overlap
