@@ -1,8 +1,8 @@
-import importlib.util
 from pathlib import Path
 
 import pytest
 
+from scherzo.fetch import plan
 from scherzo.samples import (
     SUBSET_ROOTS,
     VELOCITY_LAYERS,
@@ -17,15 +17,6 @@ from scherzo.samples import (
 from scherzo.seed import load_seed_theme
 
 FIXTURE_PITCHES = tuple(range(60, 70))
-
-
-def _load_fetch_script():  # type: ignore[no-untyped-def]
-    path = Path(__file__).parent.parent / "scripts" / "fetch_piano_samples.py"
-    spec = importlib.util.spec_from_file_location("fetch_piano_samples", path)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 def test_missing_samples_dir_names_path(tmp_path: Path) -> None:
@@ -58,9 +49,8 @@ def test_subset_covers_fixture_range() -> None:
 
 
 def test_fetch_plan_subset_is_small_and_full_is_complete() -> None:
-    fetch = _load_fetch_script()
-    subset = fetch.plan(full=False)
-    full = fetch.plan(full=True)
+    subset = plan(full=False)
+    full = plan(full=True)
     assert len(subset) < len(full)
     noise_names = {
         f"{name}.ogg" for names in noise_inventory().values() for name in names
@@ -70,7 +60,15 @@ def test_fetch_plan_subset_is_small_and_full_is_complete() -> None:
 
 
 def test_fetch_plan_url_encodes_sharps() -> None:
-    fetch = _load_fetch_script()
-    urls = [url for url, _ in fetch.plan(full=True)]
+    urls = [url for url, _ in plan(full=True)]
     assert any("D%231v8.ogg" in url for url in urls)
     assert not any("#" in url for url in urls)
+
+
+def test_fetch_plan_urls_hit_cdn_audio_paths() -> None:
+    urls = [url for url, _ in plan(full=True)]
+    assert urls and all(
+        url.startswith("https://cdn.jsdelivr.net/npm/@audio-samples/")
+        and "/audio/" in url
+        for url in urls
+    )

@@ -1,13 +1,14 @@
 [project]
 name = "scherzo"
 version = "0.1.0"
-description = "Add your description here"
+description = "Process-first Chopin-style piano piece generator"
 readme = "README.md"
 authors = [
     { name = "malyvsen", email = "5940672+malyvsen@users.noreply.github.com" }
 ]
 requires-python = ">=3.15"
 dependencies = [
+    "cyclopts>=5.7.5",
     "mido>=1.3.3",
     "numpy>=2.5.5",
     "samplerate>=0.2.4",
