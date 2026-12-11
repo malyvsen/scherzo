@@ -1,0 +1,862 @@
+"""Process-first composition engine.
+
+A Chopin-like piece is grown from a seed theme by simulated compositional
+decisions — recall, doodle, contrast, develop, return — instead of a fixed
+form template. Distant choices correlate through a jointly sampled latent
+vector (flat-side keys arrive with soft dynamics), and a finite revise loop
+keeps the best of several scored proposals.
+"""
+
+from __future__ import annotations
+
+import logging
+import math
+from dataclasses import dataclass, replace
+from pathlib import Path
+
+import mido
+import numpy as np
+
+from scherzo.seed import SeedTheme
+
+logger = logging.getLogger(__name__)
+
+BEATS_PER_BAR = 4
+_PIANO_LO, _PIANO_HI = 21, 108
+
+
+@dataclass(frozen=True)
+class NoteEvent:
+    pitch: int  # MIDI 21-108
+    onset_beats: float
+    duration_beats: float
+    velocity: int  # 1-127
+    sustain: bool = False
+    una_corda: bool = False
+
+
+@dataclass(frozen=True)
+class GlobalLatent:
+    """Jointly sampled character: distant decisions correlate through these."""
+
+    key_side: float  # negative = sharp side, positive = flat side
+    tempo_drive: float
+    storm: float  # contrast/outburst appetite
+    tenderness: float  # lyricism; correlates with flat keys and soft dynamics
+
+
+@dataclass(frozen=True)
+class RealizedParams:
+    tonic: int
+    mode: str  # "major" | "minor"
+    tempo_bpm: float
+    contrast_bars: int
+    return_bars: int
+    develop_bars: int
+    base_velocity: int
+    texture: str  # "alberti" | "flowing" | "chordal"
+    ornament_density: float
+
+
+@dataclass(frozen=True)
+class Piece:
+    events: tuple[NoteEvent, ...]
+    tempo_bpm: float
+    tonic: int
+    mode: str
+    form: tuple[tuple[str, int], ...]  # (section name, bars)
+    latents: GlobalLatent
+    score: float
+
+
+def compose(
+    seed_theme: SeedTheme,
+    *,
+    seed: int,
+    bars: int | None = None,
+    proposals: int = 6,
+    rounds: int = 3,
+) -> Piece:
+    """Grow a piece from a seed theme; identical seeds give identical pieces."""
+    rng = np.random.default_rng(seed)
+    latents = sample_latents(rng)
+    params = realize(latents, rng, bars)
+    best = render_piece(seed_theme, params, latents, _child(rng))
+    for _ in range(rounds):
+        for _ in range(proposals):
+            candidate = render_piece(
+                seed_theme, jitter(params, rng), latents, _child(rng)
+            )
+            if candidate.score > best.score:
+                best = candidate
+    logger.debug(
+        "composed seed=%d %s %s %d bars score=%.3f",
+        seed,
+        _tonic_name(best.tonic),
+        best.mode,
+        sum(length for _, length in best.form),
+        best.score,
+    )
+    return best
+
+
+def write_midi(piece: Piece, path: str | Path) -> None:
+    """Export a piece to Type-1 MIDI; identical pieces give identical bytes."""
+    out = Path(path)
+    ticks = 480
+    mid = mido.MidiFile(type=1, ticks_per_beat=ticks)
+    meta = mido.MidiTrack()
+    mid.tracks.append(meta)
+    meta.append(
+        mido.MetaMessage("set_tempo", tempo=mido.bpm2tempo(piece.tempo_bpm), time=0)
+    )
+    meta.append(mido.MetaMessage("time_signature", numerator=4, denominator=4, time=0))
+    meta.append(mido.MetaMessage("key_signature", key=_tonic_name(piece.tonic), time=0))
+    piano = mido.MidiTrack()
+    mid.tracks.append(piano)
+    piano.append(mido.Message("program_change", program=0, time=0))
+
+    ordered = sorted(piece.events, key=lambda e: (e.onset_beats, e.pitch))
+    stream: list[tuple[int, int, mido.Message]] = []
+    sustain_on, una_on = False, False
+    for event in ordered:
+        start = round(event.onset_beats * ticks)
+        end = start + max(1, round(event.duration_beats * ticks))
+        if event.sustain != sustain_on:
+            stream.append(
+                (
+                    start,
+                    1,
+                    mido.Message(
+                        "control_change", control=64, value=127 if event.sustain else 0
+                    ),
+                )
+            )
+            sustain_on = event.sustain
+        if event.una_corda != una_on:
+            stream.append(
+                (
+                    start,
+                    1,
+                    mido.Message(
+                        "control_change",
+                        control=67,
+                        value=127 if event.una_corda else 0,
+                    ),
+                )
+            )
+            una_on = event.una_corda
+        stream.append(
+            (
+                start,
+                2,
+                mido.Message("note_on", note=event.pitch, velocity=event.velocity),
+            )
+        )
+        stream.append((end, 0, mido.Message("note_off", note=event.pitch, velocity=0)))
+    if sustain_on:
+        stream.append(
+            (
+                round(duration_beats(piece) * ticks),
+                1,
+                mido.Message("control_change", control=64, value=0),
+            )
+        )
+    if una_on:
+        stream.append(
+            (
+                round(duration_beats(piece) * ticks),
+                1,
+                mido.Message("control_change", control=67, value=0),
+            )
+        )
+    last_tick = 0
+    for tick, _, msg in sorted(stream, key=lambda item: (item[0], item[1])):
+        msg.time = tick - last_tick
+        last_tick = tick
+        piano.append(msg)
+    mid.save(out)
+
+
+def duration_beats(piece: Piece) -> float:
+    return max(
+        (event.onset_beats + event.duration_beats for event in piece.events),
+        default=0.0,
+    )
+
+
+def score_breakdown(events: tuple[NoteEvent, ...], seed: SeedTheme) -> dict[str, float]:
+    """Heuristic quality: motivic kinship, tension arc, stepwise voice-leading."""
+    motivic = _motivic_score(events, seed)
+    arc = _arc_score(events)
+    voice = _voice_score(events)
+    total = 0.45 * motivic + 0.35 * arc + 0.20 * voice
+    if not _playable(events):
+        total = float("-inf")
+    return {"motivic": motivic, "arc": arc, "voice": voice, "total": total}
+
+
+def sample_latents(rng: np.random.Generator) -> GlobalLatent:
+    """Joint draw: flat-side keys arrive with soft dynamics, storm fights tenderness."""
+    covariance = np.array(
+        [
+            [1.0, 0.0, 0.0, 0.4],
+            [0.0, 1.0, 0.3, 0.0],
+            [0.0, 0.3, 1.0, -0.5],
+            [0.4, 0.0, -0.5, 1.0],
+        ]
+    )
+    key_side, tempo_drive, storm, tenderness = rng.multivariate_normal(
+        np.zeros(4), covariance
+    )
+    return GlobalLatent(
+        key_side=float(key_side),
+        tempo_drive=float(tempo_drive),
+        storm=float(storm),
+        tenderness=float(tenderness),
+    )
+
+
+def realize(
+    latents: GlobalLatent, rng: np.random.Generator, bars: int | None
+) -> RealizedParams:
+    """Turn character into a concrete plan; section presence is appetite-driven."""
+    fifths = (10, 3, 8, 1, 5, 0, 7, 2, 6, 11, 4, 9)  # flat side first
+    tonic = fifths[min(11, max(0, int(len(fifths) // 2 + latents.key_side * 2.2)))]
+    minor_probability = 1.0 / (1.0 + math.exp(-latents.storm))
+    mode = "minor" if rng.random() < minor_probability else "major"
+    tempo_bpm = float(
+        min(168.0, max(60.0, 96.0 + 18.0 * latents.tempo_drive + 10.0 * latents.storm))
+    )
+    contrast_bars = 16 if latents.storm > 0.8 else (8 if latents.storm > -0.2 else 0)
+    appetite = 1.0 / (1.0 + math.exp(-(latents.tenderness - 0.3 * latents.storm)))
+    return_bars = 16 if appetite > 0.6 else (8 if appetite > 0.3 else 0)
+    others = 8 + 4 + contrast_bars + return_bars
+    if bars is None:
+        develop_bars = int(rng.choice((8, 16)))
+    else:
+        develop_bars = max(4, bars - others)
+    base_velocity = int(
+        min(110, max(40, 78.0 - 12.0 * latents.tenderness + 8.0 * latents.storm))
+    )
+    texture_weights = np.array(
+        [1.0, 1.0 + max(0.0, latents.tenderness), 1.0 + max(0.0, latents.storm)]
+    )
+    texture = str(
+        rng.choice(
+            ["alberti", "flowing", "chordal"], p=texture_weights / texture_weights.sum()
+        )
+    )
+    ornament_density = float(min(0.6, max(0.0, 0.15 + 0.2 * latents.storm)))
+    return RealizedParams(
+        tonic=tonic,
+        mode=mode,
+        tempo_bpm=tempo_bpm,
+        contrast_bars=contrast_bars,
+        return_bars=return_bars,
+        develop_bars=develop_bars,
+        base_velocity=base_velocity,
+        texture=texture,
+        ornament_density=ornament_density,
+    )
+
+
+def jitter(params: RealizedParams, rng: np.random.Generator) -> RealizedParams:
+    """Small local revision: voicing-level perturbations, form stays put."""
+    textures = ["alberti", "flowing", "chordal"]
+    texture = str(rng.choice(textures)) if rng.random() < 0.25 else params.texture
+    return replace(
+        params,
+        tempo_bpm=params.tempo_bpm * float(rng.uniform(0.985, 1.015)),
+        base_velocity=int(
+            min(110, max(40, params.base_velocity + int(rng.integers(-5, 6))))
+        ),
+        texture=texture,
+        ornament_density=float(
+            min(
+                0.6, max(0.0, params.ornament_density + float(rng.uniform(-0.05, 0.05)))
+            )
+        ),
+    )
+
+
+def render_piece(
+    seed_theme: SeedTheme,
+    params: RealizedParams,
+    latents: GlobalLatent,
+    rng: np.random.Generator,
+) -> Piece:
+    """Realize every section in order; return appetite is a reprise, not a template."""
+    scale = _MINOR_SCALE if params.mode == "minor" else _MAJOR_SCALE
+    melody = _transpose_seed(seed_theme, params.tonic, scale)
+    events: list[NoteEvent] = []
+    form: list[tuple[str, int]] = []
+    bar = 0
+
+    def place(section: list[NoteEvent], name: str, length: int) -> None:
+        nonlocal bar
+        events.extend(
+            replace(event, onset_beats=event.onset_beats + bar * BEATS_PER_BAR)
+            for event in section
+        )
+        form.append((name, length))
+        bar += length
+
+    progression = _choose_progression(params.mode, rng)
+    tender = params.base_velocity < 72
+    place(_render_recall(melody, params, scale, progression, rng), "recall", 8)
+    place(_render_doodle(melody, params, scale, progression, rng), "doodle", 4)
+    if params.contrast_bars:
+        place(
+            _render_contrast(melody, params, progression, rng),
+            "contrast",
+            params.contrast_bars,
+        )
+    place(
+        _render_develop(melody, params, scale, progression, rng),
+        "develop",
+        params.develop_bars,
+    )
+    if params.return_bars:
+        place(
+            _render_return(melody, params, scale, progression, tender, rng),
+            "return",
+            params.return_bars,
+        )
+    else:
+        place(_render_coda(params, progression, rng), "coda", 2)
+    score = score_breakdown(tuple(events), seed_theme)["total"]
+    return Piece(
+        events=tuple(events),
+        tempo_bpm=params.tempo_bpm,
+        tonic=params.tonic,
+        mode=params.mode,
+        form=tuple(form),
+        latents=latents,
+        score=score,
+    )
+
+
+def _child(rng: np.random.Generator) -> np.random.Generator:
+    return np.random.default_rng(int(rng.integers(0, 2**63)))
+
+
+_MAJOR_SCALE = (0, 2, 4, 5, 7, 9, 11)
+_MINOR_SCALE = (0, 2, 3, 5, 7, 8, 10)
+_C_MAJOR = (0, 2, 4, 5, 7, 9, 11)
+_TONIC_NAMES = ("C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B")
+
+_MAJOR_PROGRESSIONS = ((0, 4, 5, 3), (0, 5, 3, 4), (5, 3, 0, 4))
+_MINOR_PROGRESSIONS = ((0, 5, 2, 6), (0, 3, 5, 4), (0, 6, 2, 4))
+
+
+def _tonic_name(tonic: int) -> str:
+    return _TONIC_NAMES[tonic % 12]
+
+
+def _choose_progression(mode: str, rng: np.random.Generator) -> tuple[int, ...]:
+    pool = _MINOR_PROGRESSIONS if mode == "minor" else _MAJOR_PROGRESSIONS
+    return tuple(pool[int(rng.integers(len(pool)))])
+
+
+def _seed_degree(pitch: int) -> int:
+    """Absolute diatonic degree of a pitch heard in C major (C4 is degree 0)."""
+    octave, pitch_class = divmod(pitch - 60, 12)
+    degree = min(
+        range(7),
+        key=lambda d: min(
+            (pitch_class - _C_MAJOR[d]) % 12, (_C_MAJOR[d] - pitch_class) % 12
+        ),
+    )
+    return octave * 7 + int(degree)
+
+
+def _transpose_seed(
+    seed_theme: SeedTheme, tonic: int, scale: tuple[int, ...]
+) -> list[NoteEvent]:
+    """Recall: restate the seed contour on the piece's scale degrees."""
+    base = 60 + ((tonic + 6) % 12) - 6
+    transposed = []
+    for note in seed_theme.notes:
+        degree = _seed_degree(note.pitch)
+        pitch = base + scale[degree % 7] + 12 * (degree // 7)
+        transposed.append(
+            NoteEvent(
+                pitch=pitch,
+                onset_beats=note.onset_beats,
+                duration_beats=note.duration_beats,
+                velocity=72,
+            )
+        )
+    return transposed
+
+
+def _chord_tones(
+    tonic: int, scale: tuple[int, ...], degree: int
+) -> tuple[int, int, int]:
+    root = tonic + scale[degree % 7] + 12 * (degree // 7)
+    third = tonic + scale[(degree + 2) % 7] + 12 * ((degree + 2) // 7)
+    fifth = tonic + scale[(degree + 4) % 7] + 12 * ((degree + 4) // 7)
+    return root, third, fifth
+
+
+def _fit_progression_bar(
+    melody: list[NoteEvent],
+    start: float,
+    length: float,
+    tonic: int,
+    scale: tuple[int, ...],
+    progression: tuple[int, ...],
+) -> int:
+    """Pick the progression chord sharing the most pitch classes with the melody."""
+    window = [
+        note.pitch % 12 for note in melody if start <= note.onset_beats < start + length
+    ]
+    if not window:
+        return progression[0]
+    best, best_overlap = progression[0], -1
+    for degree in progression:
+        tones = _chord_tones(tonic, scale, degree)
+        overlap = len(set(window) & {tone % 12 for tone in tones})
+        if overlap > best_overlap:
+            best, best_overlap = degree, overlap
+    return best
+
+
+def _chord_voicing(tonic: int, scale: tuple[int, ...], degree: int) -> list[int]:
+    root, third, fifth = _chord_tones(tonic, scale, degree)
+    low_root = 41 + (((root - 41) % 12 + 12) % 12) - 6
+    return [low_root, low_root + (third - root), low_root + (fifth - root)]
+
+
+def _phrase_arch(position: float) -> float:
+    return math.sin(math.pi * min(1.0, max(0.0, position)))
+
+
+def _melody_velocity(
+    base: int, position: float, rng: np.random.Generator, lift: int = 0
+) -> int:
+    return int(
+        min(120, max(20, base + lift + 8 * _phrase_arch(position) + rng.uniform(-5, 5)))
+    )
+
+
+def _render_left_hand(
+    scale: tuple[int, ...],
+    tonic: int,
+    progression: tuple[int, ...],
+    texture: str,
+    bars: int,
+    base_velocity: int,
+    rng: np.random.Generator,
+    melody: list[NoteEvent] | None = None,
+) -> list[NoteEvent]:
+    events: list[NoteEvent] = []
+    for bar in range(bars):
+        if melody is not None:
+            degree = _fit_progression_bar(
+                melody,
+                bar * BEATS_PER_BAR,
+                2 * BEATS_PER_BAR,
+                tonic,
+                scale,
+                progression,
+            )
+        else:
+            degree = progression[(bar // 2) % len(progression)]
+        low, third, fifth = _chord_voicing(tonic, scale, degree)
+        vel = int(min(110, max(20, base_velocity - 12 + rng.uniform(-4, 4))))
+        if texture == "alberti":
+            for eighth, pitch in enumerate([low, third, fifth, third] * 2):
+                events.append(
+                    NoteEvent(
+                        pitch=pitch,
+                        onset_beats=bar * BEATS_PER_BAR + eighth * 0.5,
+                        duration_beats=0.45,
+                        velocity=vel,
+                        sustain=True,
+                    )
+                )
+        elif texture == "flowing":
+            for eighth, pitch in enumerate([low, third, fifth, low + 12] * 2):
+                events.append(
+                    NoteEvent(
+                        pitch=pitch,
+                        onset_beats=bar * BEATS_PER_BAR + eighth * 0.5,
+                        duration_beats=0.6,
+                        velocity=vel,
+                        sustain=True,
+                    )
+                )
+        else:
+            for onset, duration in ((0.0, 1.8), (2.0, 0.9), (3.0, 0.9)):
+                for pitch in (low, third, fifth):
+                    events.append(
+                        NoteEvent(
+                            pitch=pitch,
+                            onset_beats=bar * BEATS_PER_BAR + onset,
+                            duration_beats=duration,
+                            velocity=vel,
+                            sustain=True,
+                        )
+                    )
+    return events
+
+
+def _render_recall(
+    melody: list[NoteEvent],
+    params: RealizedParams,
+    scale: tuple[int, ...],
+    progression: tuple[int, ...],
+    rng: np.random.Generator,
+) -> list[NoteEvent]:
+    """Recall: the seed melody twice, second statement lifted and ornamented."""
+    refrain = melody + [
+        replace(note, onset_beats=note.onset_beats + 16.0) for note in melody
+    ]
+    events = _render_left_hand(
+        scale,
+        params.tonic,
+        progression,
+        params.texture,
+        8,
+        params.base_velocity,
+        rng,
+        melody=refrain,
+    )
+    statement = 16.0
+    for repeat in range(2):
+        for i, note in enumerate(melody):
+            position = (repeat * statement + note.onset_beats) / (2 * statement)
+            lift = 5 if repeat == 1 else 0
+            pitch = note.pitch + (
+                12 if repeat == 1 and params.base_velocity < 66 else 0
+            )
+            events.append(
+                replace(
+                    note,
+                    pitch=pitch,
+                    onset_beats=repeat * statement + note.onset_beats,
+                    velocity=_melody_velocity(
+                        params.base_velocity, position, rng, lift
+                    ),
+                    sustain=True,
+                    una_corda=params.base_velocity < 60,
+                )
+            )
+            tail = repeat == 1 and i == len(melody) - 1
+            if not tail and rng.random() < params.ornament_density:
+                events.append(
+                    NoteEvent(
+                        pitch=pitch + 2,
+                        onset_beats=repeat * statement
+                        + note.onset_beats
+                        + note.duration_beats,
+                        duration_beats=0.25,
+                        velocity=max(20, params.base_velocity - 15),
+                        sustain=True,
+                        una_corda=params.base_velocity < 60,
+                    )
+                )
+    return sorted(events, key=lambda e: (e.onset_beats, e.pitch))
+
+
+def _render_doodle(
+    melody: list[NoteEvent],
+    params: RealizedParams,
+    scale: tuple[int, ...],
+    progression: tuple[int, ...],
+    rng: np.random.Generator,
+) -> list[NoteEvent]:
+    """Doodle: a seed fragment rhythmically and intervallically varied, sequenced upward."""
+    fragment = [note for note in melody if note.onset_beats < 2 * BEATS_PER_BAR]
+    events = _render_left_hand(
+        scale, params.tonic, progression, "chordal", 4, params.base_velocity - 6, rng
+    )
+    steps = (0, 1) if params.mode == "major" else (0, 2)
+    for seq, step in enumerate(steps):
+        shift = scale[step % 7] - scale[0] + 12 * (step // 7)
+        for note in fragment:
+            onset = seq * 2 * BEATS_PER_BAR + note.onset_beats * (
+                0.5 if seq == 1 else 1.0
+            )
+            varied = note.pitch + shift + (1 if rng.random() < 0.2 else 0)
+            if rng.random() < 0.15:
+                onset += 0.5
+            events.append(
+                NoteEvent(
+                    pitch=varied,
+                    onset_beats=onset,
+                    duration_beats=note.duration_beats * 0.9,
+                    velocity=_melody_velocity(params.base_velocity, onset / 16.0, rng),
+                    sustain=False,
+                    una_corda=params.base_velocity < 60,
+                )
+            )
+    return sorted(events, key=lambda e: (e.onset_beats, e.pitch))
+
+
+def _render_contrast(
+    melody: list[NoteEvent],
+    params: RealizedParams,
+    progression: tuple[int, ...],
+    rng: np.random.Generator,
+) -> list[NoteEvent]:
+    """Contrast: stormy outburst conditioned against the seed — minor, low, dense."""
+    del melody
+    tonic = (
+        (params.tonic + 9) % 12 if params.mode == "major" else (params.tonic + 4) % 12
+    )
+    scale = _MINOR_SCALE
+    events: list[NoteEvent] = []
+    for bar in range(params.contrast_bars):
+        degree = progression[(bar // 2) % len(progression)]
+        low, third, fifth = _chord_voicing(tonic, scale, degree)
+        for eighth in range(8):
+            pitch = low - 12 if eighth % 2 == 0 else low - 5
+            events.append(
+                NoteEvent(
+                    pitch=pitch,
+                    onset_beats=bar * BEATS_PER_BAR + eighth * 0.5,
+                    duration_beats=0.4,
+                    velocity=int(95 + rng.uniform(0, 15)),
+                    sustain=True,
+                )
+            )
+        if bar % 2 == 1:
+            run_start = low + 24
+            for sixteenth in range(8):
+                events.append(
+                    NoteEvent(
+                        pitch=run_start + scale[sixteenth % 7] + 12 * (sixteenth // 7),
+                        onset_beats=(bar + 1) * BEATS_PER_BAR - 2 + sixteenth * 0.25,
+                        duration_beats=0.22,
+                        velocity=int(100 + rng.uniform(0, 15)),
+                        sustain=True,
+                    )
+                )
+            for pitch in (low + 12, third + 12, fifth + 12):
+                events.append(
+                    NoteEvent(
+                        pitch=pitch,
+                        onset_beats=(bar + 1) * BEATS_PER_BAR - 0.01,
+                        duration_beats=1.5,
+                        velocity=115,
+                        sustain=True,
+                    )
+                )
+    return sorted(events, key=lambda e: (e.onset_beats, e.pitch))
+
+
+def _render_develop(
+    melody: list[NoteEvent],
+    params: RealizedParams,
+    scale: tuple[int, ...],
+    progression: tuple[int, ...],
+    rng: np.random.Generator,
+) -> list[NoteEvent]:
+    """Develop: seed fragments sequenced by step with passing figuration."""
+    events = _render_left_hand(
+        scale,
+        params.tonic,
+        progression,
+        params.texture,
+        params.develop_bars,
+        params.base_velocity,
+        rng,
+    )
+    fragment = [note for note in melody if note.onset_beats < 2 * BEATS_PER_BAR]
+    cursor = 0.0
+    seq_step = 0
+    while cursor < params.develop_bars * BEATS_PER_BAR - 4:
+        shift = scale[seq_step % 7] - scale[0] + 12 * (seq_step // 7)
+        for note in fragment:
+            onset = cursor + note.onset_beats
+            events.append(
+                NoteEvent(
+                    pitch=note.pitch + shift,
+                    onset_beats=onset,
+                    duration_beats=note.duration_beats,
+                    velocity=_melody_velocity(
+                        params.base_velocity, onset / 64.0, rng, 3
+                    ),
+                    sustain=True,
+                    una_corda=False,
+                )
+            )
+            if rng.random() < params.ornament_density + 0.15:
+                events.append(
+                    NoteEvent(
+                        pitch=note.pitch + shift - 1,
+                        onset_beats=onset + note.duration_beats,
+                        duration_beats=0.25,
+                        velocity=max(20, params.base_velocity - 10),
+                        sustain=True,
+                    )
+                )
+        cursor += 2 * BEATS_PER_BAR
+        seq_step += 1 if params.mode == "major" else 2
+    return sorted(events, key=lambda e: (e.onset_beats, e.pitch))
+
+
+def _render_return(
+    melody: list[NoteEvent],
+    params: RealizedParams,
+    scale: tuple[int, ...],
+    progression: tuple[int, ...],
+    tender: bool,
+    rng: np.random.Generator,
+) -> list[NoteEvent]:
+    """Return appetite made audible: the seed restated, transformed, with final breadth."""
+    statements = max(1, params.return_bars // 8)
+    refrain: list[NoteEvent] = []
+    for repeat in range(statements):
+        offset = repeat * 16.0
+        if offset >= params.return_bars * BEATS_PER_BAR:
+            break
+        refrain.extend(
+            replace(note, onset_beats=offset + note.onset_beats) for note in melody
+        )
+    events = _render_left_hand(
+        scale,
+        params.tonic,
+        progression,
+        "flowing" if tender else params.texture,
+        params.return_bars,
+        params.base_velocity + 4,
+        rng,
+        melody=refrain,
+    )
+    lift = 12 if tender else 0
+    for repeat in range(statements):
+        offset = repeat * 16.0
+        if offset >= params.return_bars * BEATS_PER_BAR:
+            break
+        for note in melody:
+            events.append(
+                replace(
+                    note,
+                    pitch=note.pitch + lift,
+                    onset_beats=offset + note.onset_beats,
+                    velocity=_melody_velocity(params.base_velocity + 6, 0.5, rng),
+                    sustain=True,
+                    una_corda=tender and params.base_velocity < 60,
+                )
+            )
+            if tender:
+                events.append(
+                    replace(
+                        note,
+                        pitch=note.pitch + lift - 12,
+                        onset_beats=offset + note.onset_beats,
+                        duration_beats=note.duration_beats,
+                        velocity=max(20, params.base_velocity - 18),
+                        sustain=True,
+                    )
+                )
+    final_onset = params.return_bars * BEATS_PER_BAR - BEATS_PER_BAR
+    for pitch in _chord_voicing(params.tonic, scale, 0):
+        events.append(
+            NoteEvent(
+                pitch=pitch + 12,
+                onset_beats=final_onset,
+                duration_beats=BEATS_PER_BAR,
+                velocity=100,
+                sustain=True,
+            )
+        )
+    return sorted(events, key=lambda e: (e.onset_beats, e.pitch))
+
+
+def _render_coda(
+    params: RealizedParams, progression: tuple[int, ...], rng: np.random.Generator
+) -> list[NoteEvent]:
+    """No appetite for return: close quickly on the tonic."""
+    del rng
+    scale = _MINOR_SCALE if params.mode == "minor" else _MAJOR_SCALE
+    events: list[NoteEvent] = []
+    for bar in range(2):
+        for pitch in _chord_voicing(params.tonic, scale, progression[0]):
+            events.append(
+                NoteEvent(
+                    pitch=pitch + 12,
+                    onset_beats=bar * BEATS_PER_BAR,
+                    duration_beats=BEATS_PER_BAR,
+                    velocity=90 - bar * 15,
+                    sustain=True,
+                )
+            )
+    return events
+
+
+def _top_voice(events: tuple[NoteEvent, ...]) -> list[int]:
+    by_onset: dict[float, int] = {}
+    for event in events:
+        by_onset[event.onset_beats] = max(
+            event.pitch, by_onset.get(event.onset_beats, 0)
+        )
+    return [by_onset[onset] for onset in sorted(by_onset)]
+
+
+import itertools
+
+
+def _bigrams(line: list[int]) -> list[tuple[int, int]]:
+    steps = [b - a for a, b in itertools.pairwise(line)]
+    return list(itertools.pairwise(steps))
+
+
+def _motivic_score(events: tuple[NoteEvent, ...], seed: SeedTheme) -> float:
+    seed_bigrams = set(_bigrams([note.pitch for note in seed.notes]))
+    piece_bigrams = _bigrams(_top_voice(events))
+    if not piece_bigrams or not seed_bigrams:
+        return 0.0
+    return len(set(piece_bigrams) & seed_bigrams) / len(set(piece_bigrams))
+
+
+def _arc_score(events: tuple[NoteEvent, ...]) -> float:
+    if not events:
+        return 0.0
+    span = max(event.onset_beats for event in events) + BEATS_PER_BAR
+    windows = 8
+    energy = [0.0] * windows
+    counts = [0] * windows
+    for event in events:
+        window = min(windows - 1, int(event.onset_beats / span * windows))
+        energy[window] += event.velocity
+        counts[window] += 1
+    mean_energy = [energy[w] / counts[w] if counts[w] else 0.0 for w in range(windows)]
+    rise = mean_energy[5] - mean_energy[1]
+    release = mean_energy[5] - mean_energy[7]
+    shape = float(
+        (1.0 / (1.0 + math.exp(-rise / 15.0)) + 1.0 / (1.0 + math.exp(-release / 15.0)))
+        / 2.0
+    )
+    contrast = min(1.0, max(0.0, (max(mean_energy) - min(mean_energy)) / 30.0))
+    return shape * contrast
+
+
+def _voice_score(events: tuple[NoteEvent, ...]) -> float:
+    line = _top_voice(events)
+    if len(line) < 2:
+        return 0.0
+    steps = [abs(b - a) for a, b in itertools.pairwise(line)]
+    leaps = sum(1 for step in steps if step > 12)
+    return float(1.0 / (1.0 + (sum(steps) / len(steps)) / 4.0) - leaps / len(steps))
+
+
+def _playable(events: tuple[NoteEvent, ...]) -> bool:
+    if not events or any(
+        event.pitch < _PIANO_LO or event.pitch > _PIANO_HI for event in events
+    ):
+        return False
+    onsets = sorted({event.onset_beats for event in events})
+    return all(
+        sum(
+            1
+            for event in events
+            if event.onset_beats <= onset < event.onset_beats + event.duration_beats
+        )
+        <= 12
+        for onset in onsets
+    )

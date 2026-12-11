@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import logging
 from dataclasses import dataclass
 from pathlib import Path
@@ -32,7 +33,7 @@ class SeedTheme:
         """Successive melodic intervals in semitones."""
         return tuple(
             second.pitch - first.pitch
-            for first, second in zip(self.notes, self.notes[1:])
+            for first, second in itertools.pairwise(self.notes)
         )
 
 
