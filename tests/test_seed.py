@@ -63,7 +63,9 @@ def test_empty_midi_raises(tmp_path: Path) -> None:
         load_seed_theme(path)
 
 
-def test_drums_excluded_and_tracks_merged(tmp_path: Path) -> None:
+def test_drums_excluded_and_chord_keeps_top_line(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
     path = tmp_path / "two-track.mid"
     mid = mido.MidiFile(type=1, ticks_per_beat=480)
     melody = mido.MidiTrack()
@@ -78,5 +80,58 @@ def test_drums_excluded_and_tracks_merged(tmp_path: Path) -> None:
     accompaniment.append(mido.Message("note_off", note=36, time=480, channel=9))
     mid.tracks.extend([melody, accompaniment])
     mid.save(path)
+    with caplog.at_level("INFO", logger="scherzo.seed"):
+        theme = load_seed_theme(path)
+    assert [note.pitch for note in theme.notes] == [72]
+    assert "dropped 1 lower" in caplog.text
+
+
+def test_staggered_tracks_merge(tmp_path: Path) -> None:
+    path = tmp_path / "staggered.mid"
+    mid = mido.MidiFile(type=1, ticks_per_beat=480)
+    first = mido.MidiTrack()
+    first.append(mido.Message("note_on", note=72, velocity=80, time=0))
+    first.append(mido.Message("note_off", note=72, time=480))
+    second = mido.MidiTrack()
+    second.append(mido.Message("note_on", note=48, velocity=80, time=480))
+    second.append(mido.Message("note_off", note=48, time=480))
+    mid.tracks.extend([first, second])
+    mid.save(path)
     theme = load_seed_theme(path)
     assert sorted(note.pitch for note in theme.notes) == [48, 72]
+
+
+def _write_melody(
+    path: Path, events: list[tuple[int, int, int]], numerator: int | None = None
+) -> None:
+    mid = mido.MidiFile(type=1, ticks_per_beat=480)
+    track = mido.MidiTrack()
+    if numerator is not None:
+        track.append(
+            mido.MetaMessage(
+                "time_signature", numerator=numerator, denominator=4, time=0
+            )
+        )
+    for pitch, onset_ticks, duration_ticks in events:
+        track.append(mido.Message("note_on", note=pitch, velocity=80, time=onset_ticks))
+        track.append(mido.Message("note_off", note=pitch, time=duration_ticks))
+    mid.tracks.append(track)
+    mid.save(path)
+
+
+def test_triple_meter_detected(tmp_path: Path) -> None:
+    path = tmp_path / "triple.mid"
+    _write_melody(path, [(60, 0, 480), (62, 0, 480)], numerator=3)
+    assert load_seed_theme(path).beats_per_bar == 3
+
+
+def test_missing_meter_defaults_to_four() -> None:
+    assert load_seed_theme(FIXTURE).beats_per_bar == 4
+
+
+def test_varied_durations_preserved(tmp_path: Path) -> None:
+    path = tmp_path / "varied.mid"
+    _write_melody(path, [(60, 0, 240), (62, 0, 480), (64, 0, 960)], numerator=4)
+    theme = load_seed_theme(path)
+    assert [note.duration_beats for note in theme.notes] == [0.5, 1.0, 2.0]
+    assert theme.beats_per_bar == 4

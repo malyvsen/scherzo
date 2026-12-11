@@ -1,4 +1,19 @@
-"""Seed theme ingestion: load a lullaby-like Type-1 MIDI into a melody + rhythm skeleton."""
+"""Seed theme ingestion: load a full sung verse into a melody + rhythm skeleton.
+
+Meter: ``SeedTheme.beats_per_bar`` is 3 when the MIDI's first time-signature
+message has numerator 3, otherwise 4. A missing time signature defaults to 4.
+
+Monophonic-melody policy: every non-drum track is merged, then notes sharing
+an onset keep only the highest pitch (a lower-voiced accompaniment is dropped
+and counted in the log). Drums (channel 9) are always excluded.
+
+User-supplied MIDI contract: drop in any Type-1 MIDI. Full verses with true
+onset/duration rhythms are preferred over opening-phrase skeletons. Missing
+files raise ``FileNotFoundError`` naming the exact path; files with no usable
+(non-drum) notes raise ``ValueError`` naming the path. Polyphonic input is
+reduced per the policy above, never rejected; a missing time signature falls
+back to 4/4 rather than failing.
+"""
 
 from __future__ import annotations
 
@@ -28,6 +43,9 @@ class SeedTheme:
 
     notes: tuple[SeedNote, ...]
     rhythm: tuple[float, ...]
+    beats_per_bar: int = (
+        4  # 3 for triple (3/4) carols, else 4; missing meter defaults to 4
+    )
 
     def intervals(self) -> tuple[int, ...]:
         """Successive melodic intervals in semitones."""
@@ -46,7 +64,7 @@ def load_seed_theme(path: str | Path) -> SeedTheme:
             "(place a lullaby-like Type-1 MIDI there)"
         )
     mid = mido.MidiFile(midi_path)
-    notes = _extract_notes(mid)
+    notes = _monophonize(_extract_notes(mid), midi_path)
     if not notes:
         raise ValueError(f"seed theme has no usable notes: {midi_path}")
     notes.sort(key=lambda note: (note.onset_beats, note.pitch))
@@ -55,9 +73,37 @@ def load_seed_theme(path: str | Path) -> SeedTheme:
             {round(note.onset_beats / _EIGHTH_NOTE) * _EIGHTH_NOTE for note in notes}
         )
     )
-    theme = SeedTheme(notes=tuple(notes), rhythm=rhythm)
+    beats_per_bar = _detect_beats_per_bar(mid)
+    theme = SeedTheme(notes=tuple(notes), rhythm=rhythm, beats_per_bar=beats_per_bar)
     logger.debug("loaded seed theme %s: %d notes", midi_path, len(notes))
     return theme
+
+
+def _detect_beats_per_bar(mid: mido.MidiFile) -> int:
+    """First time-signature numerator mapped to bars: 3 stays triple, else 4."""
+    for track in mid.tracks:
+        for msg in track:
+            if msg.type == "time_signature":
+                return 3 if msg.numerator == 3 else 4
+    return 4
+
+
+def _monophonize(notes: list[SeedNote], midi_path: Path) -> list[SeedNote]:
+    """Keep the highest pitch per onset; log how many lower voices were dropped."""
+    by_onset: dict[float, SeedNote] = {}
+    for note in notes:
+        incumbent = by_onset.get(note.onset_beats)
+        if incumbent is None or note.pitch > incumbent.pitch:
+            by_onset[note.onset_beats] = note
+    dropped = len(notes) - len(by_onset)
+    if dropped:
+        logger.info(
+            "seed theme %s: dropped %d lower voices sharing an onset"
+            " (highest pitch wins)",
+            midi_path,
+            dropped,
+        )
+    return list(by_onset.values())
 
 
 def _extract_notes(mid: mido.MidiFile) -> list[SeedNote]:
