@@ -34,6 +34,9 @@ DISCRETE_FIELDS = (
     "develop_bars",
     "texture",
     "progression_idx",
+    "recall_mode",
+    "recall_lift",
+    "melody_double",
 )
 
 
@@ -111,28 +114,45 @@ def _statement_copies(
     statement_beats: float,
     statements: int,
 ) -> None:
-    """Every verse statement in the section is complete and disjoint from the next."""
-    # Tonic 0 in C major transposes onto itself, so theme triples match literally.
-    # Left-hand voices sit below pitch 60 and never collide with the walk.
+    """Melody material is present, uncut, and disjoint across the statement span.
+
+    At least the opening statement states the verse literally (pitch/onset/
+    duration triples match); when two spans are rendered the second carries
+    tune material too — either the literal verse (possibly re-registered by
+    the treatment genome) or a motto-developed transformation. Nothing
+    overlaps into the next span and nothing is truncated.
+    """
     theme_triples = {
         (note.pitch, note.onset_beats, note.duration_beats) for note in theme.notes
     }
     theme_end = max(n.onset_beats + n.duration_beats for n in theme.notes)
-    for repeat in range(statements):
-        offset = section_start + repeat * statement_beats
-        matched = [
-            event
-            for event in events
-            if section_start
-            <= event.onset_beats
-            < section_start + statements * statement_beats
-            and (event.pitch, event.onset_beats - offset, event.duration_beats)
-            in theme_triples
-        ]
-        assert len(matched) == len(theme.notes)
-        assert max(e.onset_beats + e.duration_beats for e in matched) <= (
-            offset + theme_end
-        )
+    # Opening statement is literal.
+    offset = section_start
+    matched = [
+        event
+        for event in events
+        if section_start <= event.onset_beats < section_start + statement_beats
+        and (event.pitch, event.onset_beats - offset, event.duration_beats)
+        in theme_triples
+    ]
+    assert len(matched) == len(theme.notes)
+    assert max(e.onset_beats + e.duration_beats for e in matched) <= (
+        offset + theme_end
+    )
+    if statements == 1:
+        return
+    # Second span carries tune material: literal (any octave) or transformed.
+    second_start = section_start + statement_beats
+    second_end = section_start + statements * statement_beats
+    sustained = [
+        e
+        for e in events
+        if second_start <= e.onset_beats < second_end
+        and e.pitch >= 60
+        and e.duration_beats >= 0.5
+    ]
+    assert len(sustained) >= max(4, len(theme.notes) // 4)
+    assert max(e.onset_beats + e.duration_beats for e in sustained) <= second_end
     first_end = max(
         event.onset_beats + event.duration_beats
         for event in events
@@ -319,11 +339,17 @@ def test_jitter_moves_are_local() -> None:
         assert moved.return_bars in (0, 8, 16)
         assert 4 <= moved.develop_bars <= 64
         assert moved.progression_idx in (0, 1, 2)
+        assert moved.recall_mode in ("double", "single", "fragment")
+        assert moved.recall_lift in (0, 12)
+        assert isinstance(moved.melody_double, bool)
+        assert 0.0 <= moved.upper_cover <= 0.6
+        assert abs(moved.upper_cover - params.upper_cover) <= 0.051
         for field in DISCRETE_FIELDS:
             if getattr(moved, field) != getattr(params, field):
                 seen.add(field)
     assert {"tonic", "mode", "texture", "progression_idx"} <= seen
     assert seen & {"contrast_bars", "return_bars", "develop_bars"}
+    assert seen & {"recall_mode", "recall_lift", "melody_double"}
 
 
 def test_param_move_preserves_piece_neighbourhood(
@@ -386,6 +412,117 @@ def test_recall_states_full_verse_without_overlap_or_truncation() -> None:
     assert piece.form[1] == ("recall", 14)
     recall_start = 2 * 4.0
     _statement_copies(piece.score_notes, theme, recall_start, 28.0, 2)
+
+
+def _recall_params(**overrides) -> RealizedParams:
+    base: dict = {
+        "tonic": 0,
+        "mode": "major",
+        "tempo_bpm": 100.0,
+        "contrast_bars": 0,
+        "return_bars": 0,
+        "develop_bars": 4,
+        "base_velocity": 80,
+        "texture": "alberti",
+        "ornament_density": 0.0,
+        "progression_idx": 0,
+    }
+    base.update(overrides)
+    return RealizedParams(**base)
+
+
+def test_recall_treatment_modes_keep_material_present() -> None:
+    theme = _quarter_theme(_major_walk(25), 4)
+    latents = sample_latents(np.random.default_rng(0))
+    cases = [
+        ({"recall_mode": "single"}, 7),
+        ({"recall_mode": "fragment"}, 14),
+        ({"recall_mode": "double", "recall_lift": 12}, 14),
+        ({"recall_mode": "double", "upper_cover": 0.5}, 14),
+        ({"recall_mode": "double", "melody_double": True}, 14),
+    ]
+    for overrides, bars in cases:
+        piece = render_piece(
+            theme,
+            _recall_params(**overrides),
+            latents,
+            np.random.default_rng(1),
+        )
+        assert piece.form[1] == ("recall", bars)
+        recall_start = 2 * 4.0
+        statements = 1 if overrides.get("recall_mode") == "single" else 2
+        _statement_copies(piece.score_notes, theme, recall_start, 28.0, statements)
+        assert all(21 <= e.pitch <= 108 for e in piece.events)
+
+
+def test_treatments_differ_across_seeds() -> None:
+    modes, lifts, doubles, covers = set(), set(), set(), []
+    for seed in range(20):
+        rng = np.random.default_rng(seed)
+        params = realize(sample_latents(rng), rng, None)
+        modes.add(params.recall_mode)
+        lifts.add(params.recall_lift)
+        doubles.add(params.melody_double)
+        covers.append(params.upper_cover)
+    assert len(modes) >= 2
+    assert lifts <= {0, 12}
+    assert doubles == {False, True}
+    assert max(covers) - min(covers) > 0.1
+
+
+def _bedded_vs_exposed_line(
+    *, cover: bool, gap: float, lead: float
+) -> tuple[NoteEvent, ...]:
+    events: list[NoteEvent] = []
+    for i in range(16):
+        onset = float(i)
+        events.append(
+            NoteEvent(
+                pitch=67,
+                onset_beats=onset + lead,
+                duration_beats=0.9,
+                velocity=80,
+                sustain=True,
+            )
+        )
+        events.append(
+            NoteEvent(
+                pitch=48,
+                onset_beats=onset,
+                duration_beats=0.5,
+                velocity=int(80 - gap),
+                sustain=True,
+            )
+        )
+        if cover:
+            events.append(
+                NoteEvent(
+                    pitch=71,
+                    onset_beats=onset,
+                    duration_beats=0.7,
+                    velocity=int(80 - gap),
+                    sustain=True,
+                )
+            )
+    return tuple(events)
+
+
+def test_bedded_sotto_voce_scores_above_exposed_copy() -> None:
+    from scherzo.critics import _exposure_score
+
+    bedded = _bedded_vs_exposed_line(cover=True, gap=4.0, lead=0.0)
+    exposed = _bedded_vs_exposed_line(cover=False, gap=19.0, lead=0.03)
+    doubled = _bedded_vs_exposed_line(cover=True, gap=0.0, lead=0.0)
+    assert _exposure_score(bedded) > _exposure_score(exposed)
+    assert _exposure_score(bedded) > _exposure_score(doubled)
+    assert _exposure_score(_drone()) == 0.0
+
+
+def test_composed_recall_is_bedded(lullaby_theme: SeedTheme) -> None:
+    theme = lullaby_theme
+    for seed in (11, 42):
+        piece = compose(theme, seed=seed)
+        assert score_breakdown(piece.events, theme)["exposure"] > 0.4
 
 
 def _head_tail_in_return(
