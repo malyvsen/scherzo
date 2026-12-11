@@ -14,7 +14,7 @@ tension arc, and stepwise voice-leading, keeping the best.
 
 ```sh
 scherzo fetch-samples   # full-range 3-layer subset of the piano; --full for everything
-scherzo generate        # compose from data/seed/theme.mid, render data/renders/*.wav + *.mp3
+scherzo generate        # compose from data/seed/lulajze-jezuniu.mid, render data/renders/*.wav + *.mp3
 scherzo generate --seed 42 --bars 32
 ```
 

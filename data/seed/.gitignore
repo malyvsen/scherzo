@@ -1,3 +1,5 @@
-# Track the folder, not its contents.
+# Track the committed carol seeds and this folder's docs; ignore everything else.
 *
+!*.mid
+!README.md
 !.gitignore

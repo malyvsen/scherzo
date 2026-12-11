@@ -22,7 +22,7 @@ app = cyclopts.App(
 
 @app.command
 def generate(
-    seed_theme: Path = Path("data/seed/theme.mid"),
+    seed_theme: Path = Path("data/seed/lulajze-jezuniu.mid"),
     *,
     seed: int | None = None,
     out: Path | None = None,
