@@ -80,9 +80,10 @@ class RealizedParams:
     texture: str  # "alberti" | "flowing" | "chordal"
     ornament_density: float
     progression_idx: int
+    # Melody treatment: how the verse is stated and surrounded.
     recall_mode: str = "double"  # "double" | "single" | "fragment"
-    recall_lift: int = 0  # second-statement octave: 0 or 12
-    upper_cover: float = 0.0  # per-note prob of a soft third above the tune
+    recall_lift: int = 0  # second-verse octave: 0 or 12
+    upper_cover: float = 0.0  # per-note chance of a soft third above the tune
     melody_double: bool = False  # diatonic third below, same rhythm
 
 
@@ -331,16 +332,18 @@ def realize(
         )
     )
     ornament_density = float(min(0.6, max(0.0, 0.15 + 0.2 * latents.storm)))
-    mode_weights = np.array([1.0, 0.5 + max(0.0, latents.tenderness)])
-    mode_weights = mode_weights / mode_weights.sum()
-    _modes = ("double", "single")
-    _frag_w = 0.5 + 0.5 * max(0.0, latents.storm) + 0.5 * max(0.0, latents.tenderness)
-    frag_p = _frag_w / (2.0 + _frag_w)
-    pick = float(rng.random())
-    if pick < frag_p:
+    # Melody treatment: coverage (double/single/fragment), octave, cover, doubling.
+    statement_weights = np.array([1.0, 0.5 + max(0.0, latents.tenderness)])
+    statement_weights = statement_weights / statement_weights.sum()
+    statement_options = ("double", "single")
+    fragment_weight = (
+        0.5 + 0.5 * max(0.0, latents.storm) + 0.5 * max(0.0, latents.tenderness)
+    )
+    fragment_share = fragment_weight / (2.0 + fragment_weight)
+    if float(rng.random()) < fragment_share:
         recall_mode = "fragment"
     else:
-        recall_mode = str(rng.choice(_modes, p=mode_weights))
+        recall_mode = str(rng.choice(statement_options, p=statement_weights))
     recall_lift = 12 if base_velocity < 66 else 0
     upper_cover = float(
         min(0.6, max(0.0, 0.25 + 0.2 * latents.tenderness + rng.uniform(-0.1, 0.1)))
@@ -373,10 +376,11 @@ def _is_param_move(rng: np.random.Generator) -> bool:
 def jitter(params: RealizedParams, rng: np.random.Generator) -> RealizedParams:
     """Small local revision: continuous tweaks plus at most one discrete step.
 
-    Continuous fields (tempo, velocity, ornament) always move within the prior
-    bounds. Discrete fields (texture, tonic, mode, form lengths, progression)
-    move exclusively: a single roll picks at most one, so most proposals differ
-    from their parent in one controlled way under a shared render seed.
+    Continuous fields (tempo, velocity, ornament, cover) always move within the
+    prior bounds. Discrete fields (texture, tonic, mode, form lengths,
+    progression, recall treatment) move exclusively: a single roll picks at
+    most one, so most proposals differ from their parent in one controlled way
+    under a shared render seed.
     """
     moved = replace(
         params,
@@ -1033,15 +1037,15 @@ def _render_left_hand(
     return events
 
 
-def _bedding_for_host(
+def _cover_for_host(
     host: NoteEvent,
     tonic: int,
     scale: tuple[int, ...],
     params: RealizedParams,
     rng: np.random.Generator,
 ) -> list[NoteEvent]:
-    """Soft bedding around one tune note: third above (probabilistic) + third below."""
-    bed: list[NoteEvent] = []
+    """Soft cover around one tune note: third above (probabilistic) + third below."""
+    cover: list[NoteEvent] = []
     if params.upper_cover > 0.0 and rng.random() < params.upper_cover:
         upper = _diatonic_transpose(host.pitch, 2, tonic, scale)
         if (
@@ -1049,7 +1053,7 @@ def _bedding_for_host(
             and upper != host.pitch
             and _voice_for_pitch(upper) == _voice_for_pitch(host.pitch)
         ):
-            bed.append(
+            cover.append(
                 replace(
                     host,
                     pitch=upper,
@@ -1064,14 +1068,14 @@ def _bedding_for_host(
             and lower != host.pitch
             and _voice_for_pitch(lower) == _voice_for_pitch(host.pitch)
         ):
-            bed.append(
+            cover.append(
                 replace(
                     host,
                     pitch=lower,
                     velocity=max(20, host.velocity - 6),
                 )
             )
-    return bed
+    return cover
 
 
 def _render_recall(
@@ -1083,14 +1087,12 @@ def _render_recall(
     beats_per_bar: int,
     bass_prev: int | None = None,
 ) -> list[NoteEvent]:
-    """Recall: searchable statement of the seed tune with soft bedding.
+    """Recall: the verse as the treatment genome states it, softly covered.
 
-    ``recall_mode`` picks coverage: ``double`` states the verse twice literally,
-    ``single`` once, ``fragment`` states it once then develops the motto across
-    the second span. ``recall_lift`` re-registers the second statement by an
-    octave; ``upper_cover``/``melody_double`` bed each tune note above/below.
-    The literal-double top-voice remains reachable (double, lift as before,
-    no cover, no doubling) but is one point among several.
+    ``recall_mode`` sets coverage (``double`` literal twice, ``single`` once,
+    ``fragment`` literal once then motto development); ``recall_lift``
+    re-registers the second verse by an octave; ``upper_cover`` and
+    ``melody_double`` surround each tune note with a third above/below.
     """
     statement = _melody_span(melody, beats_per_bar)
     bars = int(statement // beats_per_bar)
@@ -1151,15 +1153,13 @@ def _render_recall(
             una_corda=params.base_velocity < 60,
         )
         if not tail and rng.random() < params.ornament_density:
-            ornamented = _diatonic_ornament(host, params.tonic, scale, rng)
-            events.extend(ornamented)
-            events.extend(_bedding_for_host(host, params.tonic, scale, params, rng))
+            events.extend(_diatonic_ornament(host, params.tonic, scale, rng))
         else:
             events.append(host)
-            events.extend(_bedding_for_host(host, params.tonic, scale, params, rng))
+        events.extend(_cover_for_host(host, params.tonic, scale, params, rng))
 
     total = spans * statement
-    for i, note in enumerate(melody):
+    for note in melody:
         _emit_literal(note, note.onset_beats, note.onset_beats / total, 0, False)
     if spans == 2:
         if params.recall_mode == "fragment":
@@ -1185,7 +1185,7 @@ def _render_recall(
                     )
                     events.append(host)
                     events.extend(
-                        _bedding_for_host(host, params.tonic, scale, params, rng)
+                        _cover_for_host(host, params.tonic, scale, params, rng)
                     )
                 cursor += 2 * beats_per_bar
                 seq_step += 1
@@ -1424,7 +1424,7 @@ def _render_return(
     span_bars: int,
     bass_prev: int | None = None,
 ) -> list[NoteEvent]:
-    """Return as transformed reprise: head + developed middle + tail, bedded by genome."""
+    """Return as transformed reprise: head + developed middle + tail, covered."""
     tender = params.base_velocity < 72
     statement = _melody_span(melody, beats_per_bar)
     span_beats = span_bars * beats_per_bar
@@ -1480,29 +1480,28 @@ def _render_return(
         section="return",
         bass_prev=bass_prev,
     )
-    for note in head:
+
+    def _voice(note: NoteEvent, onset: float) -> None:
         voiced = replace(
             note,
-            onset_beats=note.onset_beats,
+            onset_beats=onset,
             velocity=_melody_velocity(params.base_velocity + 6, 0.5, rng),
             sustain=True,
             una_corda=tender and params.base_velocity < 60,
         )
         events.append(voiced)
-        events.extend(_bedding_for_host(voiced, params.tonic, scale, params, rng))
-    for note in middle:
+        events.extend(_cover_for_host(voiced, params.tonic, scale, params, rng))
+
+    def _place(note: NoteEvent) -> None:
         events.append(note)
-        events.extend(_bedding_for_host(note, params.tonic, scale, params, rng))
+        events.extend(_cover_for_host(note, params.tonic, scale, params, rng))
+
+    for note in head:
+        _voice(note, note.onset_beats)
+    for note in middle:
+        _place(note)
     for note in tail:
-        voiced = replace(
-            note,
-            onset_beats=note.onset_beats - (statement - tail_span) + tail_offset,
-            velocity=_melody_velocity(params.base_velocity + 6, 0.5, rng),
-            sustain=True,
-            una_corda=tender and params.base_velocity < 60,
-        )
-        events.append(voiced)
-        events.extend(_bedding_for_host(voiced, params.tonic, scale, params, rng))
+        _voice(note, note.onset_beats - (statement - tail_span) + tail_offset)
     final_onset = span_bars * beats_per_bar - beats_per_bar
     last_start = final_onset
     last_basses = [

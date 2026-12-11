@@ -22,7 +22,7 @@ from scherzo.compose import (
     sample_latents,
     write_midi,
 )
-from scherzo.critics import score_breakdown
+from scherzo.critics import _exposure_score, score_breakdown
 from scherzo.score import NoteEvent, ScoreNote, TempoMap
 from scherzo.seed import SeedNote, SeedTheme
 
@@ -139,6 +139,14 @@ def _statement_copies(
     assert max(e.onset_beats + e.duration_beats for e in matched) <= (
         offset + theme_end
     )
+    first_end = max(
+        event.onset_beats + event.duration_beats
+        for event in events
+        if event.onset_beats < section_start + statement_beats
+        and event.pitch >= 60
+        and event.duration_beats >= 1.0
+    )
+    assert first_end <= section_start + statement_beats
     if statements == 1:
         return
     # Second span carries tune material: literal (any octave) or transformed.
@@ -153,14 +161,6 @@ def _statement_copies(
     ]
     assert len(sustained) >= max(4, len(theme.notes) // 4)
     assert max(e.onset_beats + e.duration_beats for e in sustained) <= second_end
-    first_end = max(
-        event.onset_beats + event.duration_beats
-        for event in events
-        if event.onset_beats < section_start + statement_beats
-        and event.pitch >= 60
-        and event.duration_beats >= 1.0
-    )
-    assert first_end <= section_start + statement_beats
 
 
 def _render_long_verse(
@@ -426,6 +426,10 @@ def _recall_params(**overrides) -> RealizedParams:
         "texture": "alberti",
         "ornament_density": 0.0,
         "progression_idx": 0,
+        "recall_mode": "double",
+        "recall_lift": 0,
+        "upper_cover": 0.0,
+        "melody_double": False,
     }
     base.update(overrides)
     return RealizedParams(**base)
@@ -470,7 +474,7 @@ def test_treatments_differ_across_seeds() -> None:
     assert max(covers) - min(covers) > 0.1
 
 
-def _bedded_vs_exposed_line(
+def _covered_vs_exposed_line(
     *, cover: bool, gap: float, lead: float
 ) -> tuple[NoteEvent, ...]:
     events: list[NoteEvent] = []
@@ -507,18 +511,16 @@ def _bedded_vs_exposed_line(
     return tuple(events)
 
 
-def test_bedded_sotto_voce_scores_above_exposed_copy() -> None:
-    from scherzo.critics import _exposure_score
-
-    bedded = _bedded_vs_exposed_line(cover=True, gap=4.0, lead=0.0)
-    exposed = _bedded_vs_exposed_line(cover=False, gap=19.0, lead=0.03)
-    doubled = _bedded_vs_exposed_line(cover=True, gap=0.0, lead=0.0)
-    assert _exposure_score(bedded) > _exposure_score(exposed)
-    assert _exposure_score(bedded) > _exposure_score(doubled)
+def test_covered_sotto_voce_scores_above_exposed_copy() -> None:
+    covered = _covered_vs_exposed_line(cover=True, gap=4.0, lead=0.0)
+    exposed = _covered_vs_exposed_line(cover=False, gap=19.0, lead=0.03)
+    doubled = _covered_vs_exposed_line(cover=True, gap=0.0, lead=0.0)
+    assert _exposure_score(covered) > _exposure_score(exposed)
+    assert _exposure_score(covered) > _exposure_score(doubled)
     assert _exposure_score(_drone()) == 0.0
 
 
-def test_composed_recall_is_bedded(lullaby_theme: SeedTheme) -> None:
+def test_composed_recall_is_covered(lullaby_theme: SeedTheme) -> None:
     theme = lullaby_theme
     for seed in (11, 42):
         piece = compose(theme, seed=seed)

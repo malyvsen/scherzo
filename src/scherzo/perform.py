@@ -29,6 +29,18 @@ _RITENUTO = 0.08
 _CONTRAST_PRESS = 1.025
 _WANDER_COEFF = 0.008
 
+_BLEND_GAP_TENDER = 2.0
+_BLEND_GAP_RANGE = 3.0
+_BLEND_GAP_LO, _BLEND_GAP_HI = 1.0, 6.0
+
+
+def _blend_boost(base_velocity: int, rng: np.random.Generator) -> float:
+    """Small melody lift scaled by base level, so the tune sits in the texture."""
+    center = _BLEND_GAP_TENDER + _BLEND_GAP_RANGE * (float(base_velocity) - 40.0) / 70.0
+    return float(
+        min(_BLEND_GAP_HI, max(_BLEND_GAP_LO, center + rng.uniform(-1.0, 1.0)))
+    )
+
 
 def build_tempo_map(
     form: tuple[tuple[str, int], ...],
@@ -143,10 +155,7 @@ def apply_dynamics_and_articulation(
     total_beats = sum(bars for _, bars in form) * beats_per_bar
     count = round(total_beats // 2.0) + 2
     controls = rng.normal(0.0, _SMOOTH_VEL_STD, count)
-    # Blend-driven voicing: small gap scaled by base level (tender pieces sing
-    # softer), so the tune sits inside the texture instead of jumping out.
-    center = 2.0 + 3.0 * (float(base_velocity) - 40.0) / 70.0
-    melody_boost = float(min(6.0, max(1.0, center + rng.uniform(-1.0, 1.0))))
+    melody_boost = _blend_boost(base_velocity, rng)
     next_is_contrast = {
         idx: (spans[idx + 1][2] == "contrast" if idx + 1 < len(spans) else False)
         for idx in range(len(spans))

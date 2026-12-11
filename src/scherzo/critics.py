@@ -42,6 +42,15 @@ _MOTIVIC_FULL_TYPES = 8
 
 _MELODY_MIN_PITCH = 54  # sustained seed-register voices
 
+# Exposure: a tune is covered when a softer note sounds with it inside this
+# onset window; above-cover only counts when close (third/sixth, not octaves).
+_EXPOSURE_WINDOW_BEATS = 0.06
+_EXPOSURE_CLOSE_ABOVE = 9
+_EXPOSURE_GAP_RAMP = 2.0
+_EXPOSURE_GAP_FULL = 8.0
+_EXPOSURE_GAP_NONE = 20.0
+_EXPOSURE_LEAD_TOL_BEATS = 0.05
+
 
 def score_breakdown(
     events: tuple[NoteEvent, ...],
@@ -55,7 +64,7 @@ def score_breakdown(
     """Split critics: composer (motivic, arc, voice, cadence, bass, counterpoint).
 
     Pianist (tempo, dynamics, pedal) plus anti-MIDI (repetition, grid, flat),
-    per-hand playability, and a soft exposure preference for a bedded
+    per-hand playability, and a soft exposure preference for a covered
     sotto-voce tune (covered above and below, small velocity gap, no lead).
     Extra info defaults to neutral for fixtures.
     """
@@ -391,8 +400,22 @@ def _voice_score(events: tuple[NoteEvent, ...]) -> float:
     return max(0.0, base - leaps / len(steps))
 
 
+def _group_onsets(
+    events: tuple[NoteEvent, ...], tolerance: float
+) -> list[list[NoteEvent]]:
+    """Cluster events whose onsets fall within `tolerance` beats of the first."""
+    ordered = sorted(events, key=lambda e: e.onset_beats)
+    groups: list[list[NoteEvent]] = []
+    for event in ordered:
+        if groups and event.onset_beats - groups[-1][0].onset_beats <= tolerance:
+            groups[-1].append(event)
+        else:
+            groups.append([event])
+    return groups
+
+
 def _exposure_score(events: tuple[NoteEvent, ...]) -> float:
-    """Bedded sotto-voce blend: covered above and below, small gap, no lead.
+    """Covered sotto-voce blend: covered above and below, small gap, no lead.
 
     Melody identity is the loudest sustained voice per onset cluster (not the
     max pitch), so a middle-register tune covered by softer notes above still
@@ -402,23 +425,11 @@ def _exposure_score(events: tuple[NoteEvent, ...]) -> float:
     """
     if len(events) < 2:
         return 0.0
-    ordered = sorted(events, key=lambda e: e.onset_beats)
-    clusters: list[list[NoteEvent]] = []
-    current: list[NoteEvent] = []
-    current_start = 0.0
-    for event in ordered:
-        if not current or event.onset_beats - current_start <= 0.06:
-            if not current:
-                current_start = event.onset_beats
-            current.append(event)
-        else:
-            clusters.append(current)
-            current = [event]
-            current_start = event.onset_beats
-    if current:
-        clusters.append(current)
+    clusters = _group_onsets(events, _EXPOSURE_WINDOW_BEATS)
 
-    above_hits, below_hits, non_top, gaps, leads = 0, 0, 0, [], []
+    above_hits, below_hits, non_top = 0, 0, 0
+    gaps: list[float] = []
+    leads: list[float] = []
     scored = 0
     for cluster in clusters:
         if len(cluster) < 2:
@@ -433,9 +444,9 @@ def _exposure_score(events: tuple[NoteEvent, ...]) -> float:
         if not others:
             continue
         scored += 1
-        if any(0 < e.pitch - melody.pitch <= 9 for e in cluster if e is not melody):
+        if any(0 < e.pitch - melody.pitch <= _EXPOSURE_CLOSE_ABOVE for e in others):
             above_hits += 1
-        if any(e.pitch < melody.pitch for e in cluster if e is not melody):
+        if any(e.pitch < melody.pitch for e in others):
             below_hits += 1
         if melody.pitch < max(e.pitch for e in cluster):
             non_top += 1
@@ -451,16 +462,18 @@ def _exposure_score(events: tuple[NoteEvent, ...]) -> float:
     mean_gap = sum(gaps) / len(gaps)
     if mean_gap <= 0.0:
         velocity_blend = 0.0
-    elif mean_gap < 2.0:
-        velocity_blend = mean_gap / 2.0
-    elif mean_gap <= 8.0:
+    elif mean_gap < _EXPOSURE_GAP_RAMP:
+        velocity_blend = mean_gap / _EXPOSURE_GAP_RAMP
+    elif mean_gap <= _EXPOSURE_GAP_FULL:
         velocity_blend = 1.0
-    elif mean_gap < 20.0:
-        velocity_blend = 1.0 - (mean_gap - 8.0) / 12.0
+    elif mean_gap < _EXPOSURE_GAP_NONE:
+        velocity_blend = 1.0 - (mean_gap - _EXPOSURE_GAP_FULL) / (
+            _EXPOSURE_GAP_NONE - _EXPOSURE_GAP_FULL
+        )
     else:
         velocity_blend = 0.0
     mean_lead = sum(leads) / len(leads)
-    timing_blend = max(0.0, 1.0 - abs(mean_lead) / 0.05)
+    timing_blend = max(0.0, 1.0 - abs(mean_lead) / _EXPOSURE_LEAD_TOL_BEATS)
     return (
         0.30 * cover_above
         + 0.20 * cover_below
@@ -494,16 +507,7 @@ def _playability_penalty(
 
     # Group onsets within tolerance so exact stacks count as one onset while
     # rolled notes stay separate.
-    ordered = sorted(events, key=lambda e: e.onset_beats)
-    onset_groups: list[list[NoteEvent]] = []
-    for event in ordered:
-        if (
-            onset_groups
-            and event.onset_beats - onset_groups[-1][0].onset_beats <= _ONSET_TOL_BEATS
-        ):
-            onset_groups[-1].append(event)
-        else:
-            onset_groups.append([event])
+    onset_groups = _group_onsets(events, _ONSET_TOL_BEATS)
     unplayable = 0
     for onset_group in onset_groups:
         for hand in ("RH", "LH"):
