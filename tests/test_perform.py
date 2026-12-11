@@ -1,6 +1,7 @@
 import itertools
 
 import numpy as np
+import pytest
 
 from scherzo.compose import Piece
 from scherzo.perform import (
@@ -65,16 +66,16 @@ def test_timing_offsets_are_smooth() -> None:
     assert max(diffs) < 0.05
 
 
-def test_melody_leads_bass_on_shared_onsets() -> None:
+def test_melody_has_no_systematic_lead() -> None:
     form = (("recall", 4),)
     timed, tempo_map = apply_timing(
         _two_voice_pair(), form, 4, 100.0, np.random.default_rng(3)
     )
     by_pitch = {event.pitch: event.onset_beats for event in timed}
-    assert by_pitch[72] < by_pitch[36]
-    lead_ms = (by_pitch[36] - by_pitch[72]) * 60000.0 / tempo_map.bpm_at(10.0)
-    # Smooth wander shares the onset, so the gap is the 5-12ms lead.
-    assert 5.0 <= lead_ms <= 12.0
+    lead_ms = abs(by_pitch[36] - by_pitch[72]) * 60000.0 / tempo_map.bpm_at(10.0)
+    # Blend-driven voicing: no systematic cantabile lead; shared smooth wander
+    # keeps the onset together.
+    assert lead_ms < 2.0
 
 
 def test_loud_chord_spreads_subtly_highest_first() -> None:
@@ -93,7 +94,7 @@ def test_loud_chord_spreads_subtly_highest_first() -> None:
     assert timed[0].pitch == 67 or min(timed, key=lambda e: e.onset_beats).pitch == 67
 
 
-def test_melody_velocity_exceeds_accompaniment(lullaby_piece_11: Piece) -> None:
+def test_melody_velocity_blends_with_accompaniment(lullaby_piece_11: Piece) -> None:
     piece = lullaby_piece_11
     # Re-voice the timed score to isolate the pianist's hierarchy.
     timed = tuple(
@@ -113,7 +114,9 @@ def test_melody_velocity_exceeds_accompaniment(lullaby_piece_11: Piece) -> None:
     melody = [e.velocity for e in voiced if e.pitch >= 60]
     accompaniment = [e.velocity for e in voiced if e.pitch < 60]
     assert melody and accompaniment
-    assert sum(melody) / len(melody) > sum(accompaniment) / len(accompaniment) + 3.0
+    gap = sum(melody) / len(melody) - sum(accompaniment) / len(accompaniment)
+    # Audible but surrounded: small positive gap, never a jump.
+    assert 0.0 < gap <= 8.0
 
 
 def test_downbeats_exceed_weak_beats(lullaby_piece_11: Piece) -> None:
@@ -163,5 +166,5 @@ def test_articulation_legato_vs_detached(lullaby_piece_11: Piece) -> None:
     def mean(values: list[float]) -> float:
         return sum(values) / len(values)
 
-    assert mean(by_phrase["recall"]) > mean(score_by_phrase["recall"])
+    assert mean(by_phrase["recall"]) == pytest.approx(mean(score_by_phrase["recall"]))
     assert mean(by_phrase["doodle"]) < mean(score_by_phrase["doodle"])

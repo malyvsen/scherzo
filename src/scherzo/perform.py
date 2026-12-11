@@ -21,7 +21,6 @@ from scherzo.score import (
 )
 
 _MELODY_SPLIT = 60
-_LEAD_MS_LO, _LEAD_MS_HI = 5.0, 12.0
 _SPREAD_MS_LO, _SPREAD_MS_HI = 8.0, 15.0
 _SMOOTH_MS_STD = 3.5
 _ARCH_COEFF = 0.025
@@ -102,13 +101,6 @@ def apply_timing(
                 fraction = 0.5 - (rank / (total - 1)) if total > 1 else 0.0
                 ms = fraction * spread_ms
                 offsets[idx] += ms * bpm / 60000.0
-        elif any(e.pitch >= _MELODY_SPLIT for e in group) and any(
-            e.pitch < _MELODY_SPLIT for e in group
-        ):
-            lead_ms = float(rng.uniform(_LEAD_MS_LO, _LEAD_MS_HI))
-            for idx in indices:
-                if events[idx].pitch >= _MELODY_SPLIT:
-                    offsets[idx] -= lead_ms * bpm / 60000.0
     timed: list[NoteEvent] = []
     for idx, event in enumerate(events):
         delta = smooth_offsets[idx] + offsets[idx]
@@ -151,7 +143,10 @@ def apply_dynamics_and_articulation(
     total_beats = sum(bars for _, bars in form) * beats_per_bar
     count = round(total_beats // 2.0) + 2
     controls = rng.normal(0.0, _SMOOTH_VEL_STD, count)
-    melody_boost = float(rng.uniform(8.0, 12.0))
+    # Blend-driven voicing: small gap scaled by base level (tender pieces sing
+    # softer), so the tune sits inside the texture instead of jumping out.
+    center = 2.0 + 3.0 * (float(base_velocity) - 40.0) / 70.0
+    melody_boost = float(min(6.0, max(1.0, center + rng.uniform(-1.0, 1.0))))
     next_is_contrast = {
         idx: (spans[idx + 1][2] == "contrast" if idx + 1 < len(spans) else False)
         for idx in range(len(spans))
@@ -183,9 +178,7 @@ def apply_dynamics_and_articulation(
         )
         velocity = int(min(120, max(20, round(raw))))
         duration = event.duration_beats
-        if name in ("recall", "return") and is_melody:
-            duration = min(duration * 1.3, duration + 0.4)
-        elif name in ("doodle", "contrast"):
+        if name in ("doodle", "contrast"):
             duration = max(0.1, duration * 0.7)
         # Harmony-synced pedaling proxy: cantabile rings, fast figuration damps.
         sustain = name in ("recall", "return", "coda")

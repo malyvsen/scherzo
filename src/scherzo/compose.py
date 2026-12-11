@@ -1044,7 +1044,11 @@ def _bedding_for_host(
     bed: list[NoteEvent] = []
     if params.upper_cover > 0.0 and rng.random() < params.upper_cover:
         upper = _diatonic_transpose(host.pitch, 2, tonic, scale)
-        if 21 <= upper <= 108 and upper != host.pitch:
+        if (
+            21 <= upper <= 108
+            and upper != host.pitch
+            and _voice_for_pitch(upper) == _voice_for_pitch(host.pitch)
+        ):
             bed.append(
                 replace(
                     host,
@@ -1055,7 +1059,11 @@ def _bedding_for_host(
             )
     if params.melody_double:
         lower = _diatonic_transpose(host.pitch, -2, tonic, scale)
-        if 21 <= lower <= 108 and lower != host.pitch:
+        if (
+            21 <= lower <= 108
+            and lower != host.pitch
+            and _voice_for_pitch(lower) == _voice_for_pitch(host.pitch)
+        ):
             bed.append(
                 replace(
                     host,
