@@ -32,9 +32,9 @@ FIXTURE = Path(__file__).parent / "fixtures" / "lullaby.mid"
 
 # Golden MIDI bytes for the 4/4 lullaby fixture: recall/doodle/develop/return and
 # coda paths must stay byte-identical.
-_GOLDEN_COMPOSE_11 = "501d0ed898fe1889636d6ce2224f8d87c0ba20630c9078ce69f0650ec4638557"
-_GOLDEN_RETURN_16 = "d88b9a1d02ee53f638b39332e00c47cde30edee44b20b775ab6c5336950cb344"
-_GOLDEN_CODA = "e17f4f2295912f6c81f01aa43038e9feef3b76e06bd26dc53556af42e5cf8556"
+_GOLDEN_COMPOSE_11 = "72adafe446aa2df36528a7b09ca86a291f9bd1885cd574cb0b47baa5c3c7191c"
+_GOLDEN_RETURN_16 = "fccadb45ca3d59c5b914a5ab46759ff44fa275c63c14d51499c88e41d280d154"
+_GOLDEN_CODA = "81c6f4d97d7d091df88f6a5ead57cf1ae1ecf00800cf80c3aaba87a011532246"
 
 DISCRETE_FIELDS = (
     "tonic",
@@ -585,7 +585,9 @@ def test_constant_tempo_map_is_midi_byte_identical(tmp_path: Path) -> None:
     assert piece.score_notes
     assert len(piece.score_notes) == len(piece.events)
     assert {note.voice for note in piece.score_notes} == {"RH", "LH"}
-    constant = replace(piece, tempo_map=TempoMap.constant(piece.tempo_bpm))
+    constant = replace(
+        piece, tempo_map=TempoMap.constant(piece.tempo_bpm), pedal_points=()
+    )
     plain = replace(piece, tempo_map=None, score_notes=(), pedal_points=())
     first, second = tmp_path / "map.mid", tmp_path / "plain.mid"
     write_midi(constant, first)

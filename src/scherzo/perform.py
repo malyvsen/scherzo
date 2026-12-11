@@ -11,7 +11,7 @@ import math
 
 import numpy as np
 
-from scherzo.compose import NoteEvent, TempoMap
+from scherzo.compose import NoteEvent, PedalPoint, ScoreNote, TempoMap
 
 _MELODY_SPLIT = 60
 _LEAD_MS_LO, _LEAD_MS_HI = 10.0, 30.0
@@ -177,14 +177,18 @@ def apply_dynamics_and_articulation(
             duration = min(duration * 1.3, duration + 0.4)
         elif name in ("doodle", "contrast"):
             duration = max(0.1, duration * 0.7)
+        # Harmony-synced pedaling proxy: cantabile rings, fast figuration damps.
+        sustain = name in ("recall", "return", "coda")
+        # Una corda as return-pp color, not a global velocity threshold.
+        una_corda = name == "return" and base_velocity < 72
         shaped.append(
             NoteEvent(
                 pitch=event.pitch,
                 onset_beats=event.onset_beats,
                 duration_beats=duration,
                 velocity=velocity,
-                sustain=event.sustain,
-                una_corda=event.una_corda,
+                sustain=sustain,
+                una_corda=una_corda,
             )
         )
     shaped.sort(key=lambda e: (e.onset_beats, e.pitch))
@@ -207,6 +211,71 @@ def _span_index(spans: list[tuple[float, float, str]], beat: float) -> int:
         if beat < end or idx == len(spans) - 1:
             return idx
     return len(spans) - 1
+
+
+_FAST_PEDAL_PHRASES = ("develop", "contrast")
+
+
+def build_pedal_points(
+    score_notes: tuple[ScoreNote, ...] | list[ScoreNote],
+    form: tuple[tuple[str, int], ...],
+    beats_per_bar: int,
+    rng: np.random.Generator,
+) -> tuple[PedalPoint, ...]:
+    """Harmony-synced pedaling: change on chord change, clear at boundaries.
+
+    Cantabile phrases hold full pedal across each chord; fast develop/contrast
+    flutter half-pedal every beat so washes clear faster.
+    """
+    spans = phrase_spans(form, beats_per_bar)
+    total_bars = sum(bars for _, bars in form)
+    if total_bars <= 0:
+        return ()
+    ordered = sorted(score_notes, key=lambda n: (n.onset_beats, n.pitch))
+    bar_degree: list[int] = []
+    previous = 0
+    for bar in range(total_bars):
+        start = bar * beats_per_bar
+        end = start + beats_per_bar
+        in_bar = [n.degree for n in ordered if start <= n.onset_beats < end]
+        if in_bar:
+            # Most common degree in the bar; ties keep the first.
+            counts: dict[int, int] = {}
+            for degree in in_bar:
+                counts[degree] = counts.get(degree, 0) + 1
+            previous = max(counts, key=lambda d: (counts[d], -in_bar.index(d)))
+        bar_degree.append(previous)
+    points: list[PedalPoint] = []
+    for span_start, span_end, name in spans:
+        first_bar = round(span_start / beats_per_bar)
+        last_bar = round(span_end / beats_per_bar)
+        if name in _FAST_PEDAL_PHRASES:
+            beat = span_start
+            while beat < span_end - 1e-9:
+                half = int(rng.uniform(70, 90))
+                points.append(PedalPoint(onset_beats=beat, value=half))
+                points.append(
+                    PedalPoint(onset_beats=min(span_end, beat + 0.5), value=0)
+                )
+                beat += 1.0
+        else:
+            run_start: float | None = None
+            run_degree: int | None = None
+            for bar in range(first_bar, last_bar):
+                degree = bar_degree[bar] if bar < len(bar_degree) else previous
+                bar_start = bar * beats_per_bar
+                if run_start is None:
+                    run_start, run_degree = bar_start, degree
+                elif degree != run_degree:
+                    assert run_start is not None
+                    points.append(PedalPoint(onset_beats=run_start, value=127))
+                    points.append(PedalPoint(onset_beats=bar_start, value=0))
+                    run_start, run_degree = bar_start, degree
+            if run_start is not None:
+                points.append(PedalPoint(onset_beats=run_start, value=127))
+                points.append(PedalPoint(onset_beats=span_end, value=0))
+    points.sort(key=lambda p: (p.onset_beats, 0 if p.value == 0 else 1))
+    return tuple(points)
 
 
 def _smooth_series(raw: np.ndarray) -> np.ndarray:
