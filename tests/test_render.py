@@ -160,6 +160,5 @@ def test_render_progress_callback_reports_per_note() -> None:
     assert len(seen) == len(events)
     assert all(total == len(events) for _, total in seen)
     assert [done for done, _ in seen] == [1, 2, 3]
-    assert all(done <= total for done, total in seen)
     audio_without = _sampler().render_events(events, 60.0)
     assert np.array_equal(audio_with, audio_without)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
 
 # Salamander Grand V3 is sampled in minor thirds from the lowest A.
@@ -41,7 +42,6 @@ VELOCITY_LAYERS: tuple[int, ...] = tuple(range(1, 17))
 
 # Default fetch: full piano range at soft/mid/loud layers,
 # plus all noise layers (fetched unconditionally).
-SUBSET_ROOTS: tuple[str, ...] = NOTE_ROOTS
 SUBSET_VELOCITIES: tuple[int, ...] = (4, 9, 14)
 
 _NOISE_PACKAGES: dict[str, tuple[str, ...]] = {
@@ -111,7 +111,7 @@ def subset_inventory() -> list[str]:
     return [
         note_sample_name(root, layer)
         for layer in SUBSET_VELOCITIES
-        for root in SUBSET_ROOTS
+        for root in NOTE_ROOTS
     ]
 
 
@@ -146,12 +146,16 @@ def require_noise_files(directory: str | Path) -> list[Path]:
 
 
 def require_samples(
-    directory: str | Path, pitches: tuple[int, ...] | None = None
+    directory: str | Path, pitches: Sequence[int] | None = None
 ) -> list[Path]:
-    """Resolve sample files covering pitches, failing loudly on the first missing one."""
+    """Resolve the cache files needed to render.
+
+    With pitches, one present layer file per needed root suffices (the sampler
+    degrades across layers); without pitches, every file must be present.
+    """
     samples_dir = _require_dir(directory)
     if pitches is None:
-        resolved = [samples_dir / name for name in dict.fromkeys(full_inventory())]
+        resolved = [samples_dir / name for name in full_inventory()]
         for path in resolved:
             if not path.is_file():
                 raise FileNotFoundError(
@@ -162,9 +166,9 @@ def require_samples(
     present: list[Path] = []
     for root in sorted({nearest_root(pitch) for pitch in pitches}, key=root_midi):
         hits = [
-            samples_dir / note_sample_name(root, layer)
+            path
             for layer in VELOCITY_LAYERS
-            if (samples_dir / note_sample_name(root, layer)).is_file()
+            if (path := samples_dir / note_sample_name(root, layer)).is_file()
         ]
         if not hits:
             raise FileNotFoundError(

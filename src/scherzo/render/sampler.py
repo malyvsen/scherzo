@@ -71,9 +71,7 @@ class NumpySampler(Renderer):
         cls, samples_dir: str | Path, pitches: Sequence[int] | None = None
     ) -> NumpySampler:
         """Validate the whole cache up front; audio itself decodes lazily."""
-        resolved = require_samples(
-            samples_dir, None if pitches is None else tuple(pitches)
-        )
+        resolved = require_samples(samples_dir, pitches)
         note_paths = {_split_note_filename(path.name): path for path in resolved}
         noise_paths = {path.name: path for path in require_noise_files(samples_dir)}
         sampler = cls(note_paths, noise_paths)
@@ -123,8 +121,8 @@ class NumpySampler(Renderer):
         """Mix every note; sustain rings, damped notes fade, pedal adds wash and noise."""
         beat = 60.0 / tempo_bpm
         ordered = sorted(events, key=lambda e: (e.onset_beats, e.pitch))
-        count = len(ordered)
-        duration = (
+        total_notes = len(ordered)
+        duration_seconds = (
             max(
                 (event.onset_beats + event.duration_beats for event in ordered),
                 default=0.0,
@@ -132,7 +130,7 @@ class NumpySampler(Renderer):
             * beat
             + _TAIL_SECONDS
         )
-        mix = np.zeros(int(duration * self.sample_rate) + 1, dtype=np.float64)
+        mix = np.zeros(int(duration_seconds * self.sample_rate) + 1, dtype=np.float64)
         sustained = np.zeros_like(mix)
         for done, event in enumerate(ordered, start=1):
             start = int(event.onset_beats * beat * self.sample_rate)
@@ -143,7 +141,7 @@ class NumpySampler(Renderer):
                 end = min(len(sustained), start + len(voice))
                 sustained[start:end] += voice[: end - start]
             if on_progress is not None:
-                on_progress(done, count)
+                on_progress(done, total_notes)
         for edge_start, edge_end in _merge_spans(
             (event.onset_beats, event.onset_beats + event.duration_beats + 0.5)
             for event in ordered

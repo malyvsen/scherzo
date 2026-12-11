@@ -55,7 +55,7 @@ def generate(
         Path("data/samples"), pitches=tuple(event.pitch for event in piece.events)
     )
     print(f"rendering {len(piece.events)} notes…", file=sys.stderr)
-    bar = ProgressBar(len(piece.events))
+    bar = ProgressBar()
     audio = sampler.render_events(piece.events, piece.tempo_bpm, on_progress=bar.update)
     bar.close()
     print("writing…", file=sys.stderr)

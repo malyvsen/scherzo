@@ -16,13 +16,11 @@ class ProgressBar:
     """
 
     def __init__(
-        self, total: int, *, stream: TextIO | None = None, enabled: bool | None = None
+        self, *, stream: TextIO | None = None, enabled: bool | None = None
     ) -> None:
-        self._total = total
         self._stream = stream if stream is not None else sys.stderr
         self._enabled = self._stream.isatty() if enabled is None else enabled
-        self._started = False
-        self._finished = False
+        self._open = False
 
     def update(self, done: int, total: int) -> None:
         """Rewrite the bar in place; the 100% update ends the line."""
@@ -34,13 +32,14 @@ class ProgressBar:
             f"\r[{'█' * filled}{'─' * (_WIDTH - filled)}] {done}/{total} ({percent}%)"
         )
         self._stream.flush()
-        self._started = True
         if done >= total:
             self._stream.write("\n")
-            self._finished = True
+            self._open = False
+        else:
+            self._open = True
 
     def close(self) -> None:
         """End a partial bar when the loop never reached 100%."""
-        if self._enabled and self._started and not self._finished:
+        if self._enabled and self._open:
             self._stream.write("\n")
-        self._finished = True
+            self._open = False

@@ -57,7 +57,9 @@ def test_generate_shows_render_progress_on_stderr(
         cli.NumpySampler, "load", classmethod(lambda cls, *args, **kwargs: sampler)
     )
     real_bar = cli.ProgressBar
-    monkeypatch.setattr(cli, "ProgressBar", lambda total: real_bar(total, enabled=True))
+    monkeypatch.setattr(
+        cli, "ProgressBar", lambda *args, **kwargs: real_bar(enabled=True)
+    )
     cli.generate(seed_theme=FIXTURE, seed=5, out=tmp_path / "piece", bars=8)
     captured = capsys.readouterr()
     assert "seed: 5" in captured.out
