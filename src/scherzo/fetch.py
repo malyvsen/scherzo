@@ -57,7 +57,7 @@ def fetch_all(out: Path, full: bool) -> list[Path]:
     scope = (
         "full Salamander Grand V3 set"
         if full
-        else "fixture-range subset + noise layers"
+        else "full-range 3-layer subset + noise layers"
     )
     (out / "SOURCES.txt").write_text(SOURCES.format(cdn=CDN, scope=scope))
     logger.info("done: %d files in %s", len(jobs), out)

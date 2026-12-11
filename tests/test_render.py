@@ -119,7 +119,7 @@ def test_layer_selection_follows_velocity() -> None:
 def test_missing_samples_fail_loudly(tmp_path: Path) -> None:
     with pytest.raises(FileNotFoundError, match=str(tmp_path)):
         NumpySampler.load(tmp_path / "nope")
-    with pytest.raises(FileNotFoundError, match="C4v1.ogg"):
+    with pytest.raises(FileNotFoundError, match="root C4"):
         NumpySampler.load(tmp_path, pitches=(60,))
 
 

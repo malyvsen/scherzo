@@ -5,7 +5,7 @@ import pytest
 from scherzo.fetch import plan
 from scherzo.samples import (
     SUBSET_ROOTS,
-    VELOCITY_LAYERS,
+    SUBSET_VELOCITIES,
     full_inventory,
     nearest_root,
     noise_inventory,
@@ -26,13 +26,13 @@ def test_missing_samples_dir_names_path(tmp_path: Path) -> None:
 
 
 def test_missing_sample_names_exact_file(tmp_path: Path) -> None:
-    with pytest.raises(FileNotFoundError, match="C4v1.ogg"):
+    with pytest.raises(FileNotFoundError, match="root C4"):
         require_samples(tmp_path, pitches=(60,))
 
 
 def test_require_samples_ok_when_present(tmp_path: Path) -> None:
     for root in SUBSET_ROOTS:
-        for layer in VELOCITY_LAYERS:
+        for layer in SUBSET_VELOCITIES:
             (tmp_path / note_sample_name(root, layer)).touch()
     resolved = require_samples(tmp_path, pitches=FIXTURE_PITCHES)
     assert all(path.is_file() for path in resolved)
@@ -43,9 +43,22 @@ def test_nearest_root_never_shifts_more_than_a_semitone() -> None:
 
 
 def test_subset_covers_fixture_range() -> None:
-    assert {nearest_root(p) for p in FIXTURE_PITCHES} == set(SUBSET_ROOTS)
+    assert {nearest_root(p) for p in FIXTURE_PITCHES} <= set(SUBSET_ROOTS)
     fixture = load_seed_theme(Path(__file__).parent / "fixtures" / "lullaby.mid")
     assert {nearest_root(note.pitch) for note in fixture.notes} <= set(SUBSET_ROOTS)
+
+
+def test_subset_cache_satisfies_real_piece(tmp_path: Path) -> None:
+    from scherzo.compose import compose
+
+    theme = load_seed_theme(Path(__file__).parent / "fixtures" / "lullaby.mid")
+    piece = compose(theme, seed=5, bars=32)
+    for name in subset_inventory():
+        (tmp_path / name).touch()
+    resolved = require_samples(
+        tmp_path, pitches=tuple(event.pitch for event in piece.events)
+    )
+    assert resolved and all(path.is_file() for path in resolved)
 
 
 def test_fetch_plan_subset_is_small_and_full_is_complete() -> None:

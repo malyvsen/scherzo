@@ -74,7 +74,7 @@ def fetch_samples(
     Parameters
     ----------
     full:
-        Pull the complete 30-root set instead of the fixture-range subset.
+        Pull the complete 30-root set instead of the full-range 3-layer subset.
     out:
         Cache directory receiving the samples and SOURCES.txt.
     """

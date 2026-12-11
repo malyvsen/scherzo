@@ -39,9 +39,9 @@ NOTE_ROOTS: tuple[str, ...] = (
 )
 VELOCITY_LAYERS: tuple[int, ...] = tuple(range(1, 17))
 
-# Default fetch: roots covering the checked-in fixture's pitch range (C4-A4)
-# at soft/mid/loud layers, plus all noise layers (fetched unconditionally).
-SUBSET_ROOTS: tuple[str, ...] = ("C4", "D#4", "F#4", "A4")
+# Default fetch: full piano range at soft/mid/loud layers,
+# plus all noise layers (fetched unconditionally).
+SUBSET_ROOTS: tuple[str, ...] = NOTE_ROOTS
 SUBSET_VELOCITIES: tuple[int, ...] = (4, 9, 14)
 
 _NOISE_PACKAGES: dict[str, tuple[str, ...]] = {
@@ -107,7 +107,7 @@ def full_inventory() -> list[str]:
 
 
 def subset_inventory() -> list[str]:
-    """Default-fetch note samples: fixture range at soft/mid/loud layers."""
+    """Default-fetch note samples: full range at soft/mid/loud layers."""
     return [
         note_sample_name(root, layer)
         for layer in SUBSET_VELOCITIES
@@ -150,23 +150,30 @@ def require_samples(
 ) -> list[Path]:
     """Resolve sample files covering pitches, failing loudly on the first missing one."""
     samples_dir = _require_dir(directory)
-    wanted = (
-        [
-            note_sample_name(nearest_root(pitch), layer)
-            for pitch in pitches
+    if pitches is None:
+        resolved = [samples_dir / name for name in dict.fromkeys(full_inventory())]
+        for path in resolved:
+            if not path.is_file():
+                raise FileNotFoundError(
+                    f"piano sample missing: expected {path} "
+                    "(run `scherzo fetch-samples` to download it)"
+                )
+        return resolved
+    present: list[Path] = []
+    for root in sorted({nearest_root(pitch) for pitch in pitches}, key=root_midi):
+        hits = [
+            samples_dir / note_sample_name(root, layer)
             for layer in VELOCITY_LAYERS
+            if (samples_dir / note_sample_name(root, layer)).is_file()
         ]
-        if pitches is not None
-        else full_inventory()
-    )
-    resolved = [samples_dir / name for name in dict.fromkeys(wanted)]
-    for path in resolved:
-        if not path.is_file():
+        if not hits:
             raise FileNotFoundError(
-                f"piano sample missing: expected {path} "
+                f"piano sample missing: expected a sample for root {root} "
+                f"in {samples_dir} "
                 "(run `scherzo fetch-samples` to download it)"
             )
-    return resolved
+        present.extend(hits)
+    return present
 
 
 def _require_dir(directory: str | Path) -> Path:
