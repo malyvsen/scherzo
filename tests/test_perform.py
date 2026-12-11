@@ -1,8 +1,14 @@
+import itertools
+
 import numpy as np
 
 from scherzo.compose import Piece
-from scherzo.perform import apply_timing, build_tempo_map
-from scherzo.score import NoteEvent
+from scherzo.perform import (
+    apply_dynamics_and_articulation,
+    apply_timing,
+    build_tempo_map,
+)
+from scherzo.score import NoteEvent, phrase_spans
 
 
 def _two_voice_pair(onset: float = 10.0) -> tuple[NoteEvent, ...]:
@@ -41,8 +47,6 @@ def test_contrast_presses_forward() -> None:
 
 
 def test_timing_offsets_are_smooth() -> None:
-    import itertools
-
     line = tuple(
         NoteEvent(
             pitch=60 + (i % 4),
@@ -90,8 +94,6 @@ def test_loud_chord_spreads_25_to_40ms() -> None:
 
 
 def test_melody_velocity_exceeds_accompaniment(lullaby_piece_11: Piece) -> None:
-    from scherzo.perform import apply_dynamics_and_articulation
-
     piece = lullaby_piece_11
     # Re-voice the timed score to isolate the pianist's hierarchy.
     timed = tuple(
@@ -140,8 +142,6 @@ def test_dynamic_range_wider_but_peak_guarded(lullaby_piece_11: Piece) -> None:
 
 
 def test_articulation_legato_vs_detached(lullaby_piece_11: Piece) -> None:
-    from scherzo.score import phrase_spans
-
     piece = lullaby_piece_11
     spans = phrase_spans(piece.form, piece.beats_per_bar)
 

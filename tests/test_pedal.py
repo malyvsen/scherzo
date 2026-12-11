@@ -1,7 +1,8 @@
 import numpy as np
 
 from scherzo.compose import Piece
-from scherzo.score import phrase_spans
+from scherzo.render import NumpySampler
+from scherzo.score import NoteEvent, phrase_spans
 
 
 def test_pedal_changes_align_with_harmonic_onsets(lullaby_piece_11: Piece) -> None:
@@ -54,9 +55,6 @@ def test_pedal_drives_midi_not_section_sustain(lullaby_piece_11: Piece) -> None:
 
 
 def test_audio_peak_guard_holds() -> None:
-    from scherzo.render import NumpySampler
-    from scherzo.score import NoteEvent
-
     sr = 22050
     t = np.arange(3 * sr) / sr
     sine = (0.9 * np.sin(2 * np.pi * 261.63 * t) * np.exp(-t / 1.2)).astype(np.float32)
