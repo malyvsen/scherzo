@@ -11,7 +11,6 @@ import numpy as np
 import samplerate  # type: ignore
 import soundfile as sf
 
-from scherzo.compose import NoteEvent, PedalPoint, TempoMap
 from scherzo.samples import (
     nearest_root,
     note_sample_name,
@@ -19,6 +18,7 @@ from scherzo.samples import (
     require_samples,
     root_midi,
 )
+from scherzo.score import NoteEvent, PedalPoint, TempoMap
 
 logger = logging.getLogger(__name__)
 

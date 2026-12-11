@@ -1,7 +1,8 @@
 from collections import Counter
 from pathlib import Path
 
-from scherzo.compose import _cadence_degree, compose
+from scherzo.compose import compose
+from scherzo.score import _cadence_degree
 from scherzo.seed import load_seed_theme
 
 FIXTURE = Path(__file__).parent / "fixtures" / "lullaby.mid"

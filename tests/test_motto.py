@@ -1,7 +1,6 @@
 import numpy as np
 
 from scherzo.compose import (
-    NoteEvent,
     _augment_motto,
     _diatonic_neighbor,
     _diatonic_ornament,
@@ -12,6 +11,7 @@ from scherzo.compose import (
     _retrograde_motto,
     _transpose_motto,
 )
+from scherzo.score import NoteEvent
 
 _TONIC = 60
 _MAJOR = (0, 2, 4, 5, 7, 9, 11)

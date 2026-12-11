@@ -1,10 +1,16 @@
-"""Process-first composition engine.
+"""Composer: grow a voiced score from a seed theme.
 
 A Chopin-like piece is grown from a seed theme by simulated compositional
 decisions — recall, doodle, contrast, develop, return — instead of a fixed
 form template. Distant choices correlate through a jointly sampled latent
 vector (flat-side keys arrive with soft dynamics), and a greedy hill-climb
 over params plus render seed keeps the best of its scored proposals.
+
+The composer writes a fixed voiced score (``ScoreNote`` events with hand,
+phrase, and harmonic degree); the pianist (``perform``) then shapes that
+score into a ``Performance`` — tempo map, dynamics, articulation, pedal —
+drawn from a fork of the same single-seed stream, so one seed still yields
+one deterministic performance.
 """
 
 from __future__ import annotations
@@ -14,16 +20,30 @@ import logging
 import math
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Literal
 
 import mido
 import numpy as np
 
+from scherzo.critics import score_breakdown
+from scherzo.perform import (
+    apply_dynamics_and_articulation,
+    apply_timing,
+    build_pedal_points,
+)
+from scherzo.score import (
+    NoteEvent,
+    PedalPoint,
+    Performance,
+    ScoreNote,
+    TempoMap,
+    Voice,
+    _cadence_degree,
+    phrase_for_onset,
+    phrase_spans,
+)
 from scherzo.seed import SeedTheme
 
 logger = logging.getLogger(__name__)
-
-_PIANO_LO, _PIANO_HI = 21, 108
 
 _MAJOR_SCALE = (0, 2, 4, 5, 7, 9, 11)
 _MINOR_SCALE = (0, 2, 3, 5, 7, 8, 10)
@@ -35,140 +55,7 @@ _MINOR_PROGRESSIONS = ((0, 5, 2, 6), (0, 3, 5, 4), (0, 6, 2, 4))
 _FORM_LEVELS = (0, 8, 16)
 _TEXTURES = ("alberti", "flowing", "chordal")
 
-_ARCH_TEMPLATE = (0.1, 0.3, 0.5, 0.7, 0.9, 1.0, 0.6, 0.3)
-_ARC_DENSITY_WEIGHT = 0.375
-_ARC_PITCH_WEIGHT = 0.375
-_ARC_VELOCITY_WEIGHT = 0.25
-
-_MOTIVIC_MIN_TYPES = 4
-_MOTIVIC_FULL_TYPES = 8
-
-_MELODY_MIN_PITCH = 54  # sustained seed-register voices
-
 PARAM_MOVE_PROBABILITY = 0.8  # param-move vs realization-move per proposal
-
-
-@dataclass(frozen=True)
-class NoteEvent:
-    pitch: int  # MIDI 21-108
-    onset_beats: float
-    duration_beats: float
-    velocity: int  # 1-127
-    sustain: bool = False
-    una_corda: bool = False
-
-
-Voice = Literal["RH", "LH"]
-
-
-@dataclass(frozen=True)
-class ScoreNote:
-    """Composer's voiced score event: fixed pitch/rhythm plus voice and function."""
-
-    pitch: int
-    onset_beats: float
-    duration_beats: float
-    velocity: int
-    voice: Voice
-    phrase: str  # section name owning the onset ("recall", "doodle", ...)
-    degree: int  # fitted progression degree for the bar
-    sustain: bool = False
-    una_corda: bool = False
-
-
-@dataclass(frozen=True)
-class TempoMap:
-    """Monotonic beat-to-bpm points; constant single-point maps sound as today."""
-
-    points: tuple[tuple[float, float], ...]
-
-    def __post_init__(self) -> None:
-        for (first_beat, first_bpm), (second_beat, second_bpm) in itertools.pairwise(
-            self.points
-        ):
-            if second_beat < first_beat:
-                raise ValueError("tempo map beats must be non-decreasing")
-            if first_bpm <= 0 or second_bpm <= 0:
-                raise ValueError("tempo map bpms must be positive")
-        if self.points and self.points[0][1] <= 0:
-            raise ValueError("tempo map bpms must be positive")
-
-    @staticmethod
-    def constant(bpm: float) -> TempoMap:
-        return TempoMap(points=((0.0, float(bpm)),))
-
-    def is_constant(self) -> bool:
-        return len(self.points) <= 1 or all(
-            bpm == self.points[0][1] for _, bpm in self.points
-        )
-
-    def bpm_at(self, beat: float) -> float:
-        """Stepwise tempo (holds until the next point) so audio matches MIDI."""
-        if not self.points:
-            raise ValueError("empty tempo map")
-        current = self.points[0][1]
-        for point_beat, point_bpm in self.points:
-            if beat < point_beat:
-                break
-            current = point_bpm
-        return current
-
-    def seconds_at(self, beat: float) -> float:
-        """Beat-to-seconds via stepwise integration; exact for constant maps."""
-        if not self.points:
-            raise ValueError("empty tempo map")
-        if self.is_constant():
-            bpm = self.points[0][1]
-            beat_seconds = 60.0 / bpm
-            return beat * beat_seconds
-        origin = self.points[0][0]
-        if beat < origin:
-            return -self._seconds_between(beat, origin)
-        total = 0.0
-        cursor = origin
-        current_bpm = self.points[0][1]
-        for point_beat, point_bpm in self.points[1:]:
-            if point_beat <= cursor:
-                current_bpm = point_bpm
-                continue
-            segment_end = min(point_beat, beat)
-            if segment_end > cursor:
-                total += (segment_end - cursor) * (60.0 / current_bpm)
-                cursor = segment_end
-            current_bpm = point_bpm
-            if cursor >= beat:
-                break
-        if beat > cursor:
-            total += (beat - cursor) * (60.0 / current_bpm)
-        return total
-
-    def _seconds_between(self, start: float, end: float) -> float:
-        return self.seconds_at(end) - self.seconds_at(start)
-
-    def seconds_between(self, start: float, end: float) -> float:
-        if end < start:
-            raise ValueError("end must not precede start")
-        if self.is_constant():
-            bpm = self.points[0][1]
-            beat_seconds = 60.0 / bpm
-            return (end - start) * beat_seconds
-        return self.seconds_at(end) - self.seconds_at(start)
-
-
-@dataclass(frozen=True)
-class PedalPoint:
-    onset_beats: float
-    value: int  # 0-127, 127 = full down
-
-
-@dataclass(frozen=True)
-class Performance:
-    """Pianist output: fixed score plus shaping (tempo map, pedal, offsets)."""
-
-    score_notes: tuple[ScoreNote, ...]
-    events: tuple[NoteEvent, ...]
-    tempo_map: TempoMap
-    pedal_points: tuple[PedalPoint, ...]
 
 
 @dataclass(frozen=True)
@@ -387,222 +274,6 @@ def duration_beats(piece: Piece) -> float:
         (event.onset_beats + event.duration_beats for event in piece.events),
         default=0.0,
     )
-
-
-def score_breakdown(
-    events: tuple[NoteEvent, ...],
-    seed: SeedTheme,
-    score_notes: tuple[ScoreNote, ...] | None = None,
-    tempo_map: TempoMap | None = None,
-    pedal_points: tuple[PedalPoint, ...] | None = None,
-    form: tuple[tuple[str, int], ...] | None = None,
-    beats_per_bar: int | None = None,
-) -> dict[str, float]:
-    """Split critics: composer (motivic, arc, voice, cadence, bass, counterpoint).
-
-    Pianist (tempo, dynamics, pedal) plus anti-MIDI (repetition, grid, flat)
-    and per-hand playability. Extra info defaults to neutral for fixtures.
-    """
-    beats = beats_per_bar if beats_per_bar is not None else seed.beats_per_bar
-    motivic = _motivic_score(events, seed)
-    arc = _arc_score(events, beats)
-    voice = _voice_score(events)
-    cadence = _cadence_closure(score_notes, form, beats)
-    bass_ind = _bass_independence(score_notes if score_notes is not None else events)
-    counterpoint = _counterpoint_score(
-        score_notes if score_notes is not None else events
-    )
-    tempo_smooth = _tempo_smoothness(tempo_map)
-    dynamic_shape = _dynamic_shape(events)
-    pedal_clarity = _pedal_clarity(pedal_points, form, beats)
-    anti_repetition = _anti_repetition(events)
-    grid_quant = _grid_quantization(events)
-    flat_vel = _flat_velocity(events)
-    playability = _playability_penalty(
-        events, score_notes if score_notes is not None else None
-    )
-    total = (
-        0.25 * motivic
-        + 0.20 * arc
-        + 0.15 * voice
-        + 0.10 * cadence
-        + 0.10 * bass_ind
-        + 0.05 * counterpoint
-        + 0.05 * tempo_smooth
-        + 0.05 * dynamic_shape
-        + 0.05 * pedal_clarity
-        - playability
-        - (0.10 * anti_repetition + 0.05 * grid_quant + 0.05 * flat_vel)
-    )
-    return {
-        "motivic": motivic,
-        "arc": arc,
-        "voice": voice,
-        "cadence": cadence,
-        "bass": bass_ind,
-        "counterpoint": counterpoint,
-        "tempo": tempo_smooth,
-        "dynamics": dynamic_shape,
-        "pedal": pedal_clarity,
-        "anti_repetition": anti_repetition,
-        "grid": grid_quant,
-        "flat": flat_vel,
-        "total": total,
-    }
-
-
-def _cadence_closure(
-    score_notes: tuple[ScoreNote, ...] | None,
-    form: tuple[tuple[str, int], ...] | None,
-    beats_per_bar: int,
-) -> float:
-    if not score_notes or not form:
-        return 0.0
-    spans: list[tuple[float, float, str]] = []
-    cursor = 0.0
-    for name, bars in form:
-        spans.append((cursor, cursor + bars * beats_per_bar, name))
-        cursor += bars * beats_per_bar
-    hits, total = 0, 0
-    for start, end, name in spans:
-        last_bar = int((end - 1e-9) // beats_per_bar)
-        degrees = {
-            n.degree
-            for n in score_notes
-            if last_bar * beats_per_bar
-            <= n.onset_beats
-            < (last_bar + 1) * beats_per_bar
-        }
-        if degrees:
-            total += 1
-            if degrees == {_cadence_degree(name)}:
-                hits += 1
-    return hits / total if total else 0.0
-
-
-def _bass_independence(
-    notes: tuple[ScoreNote, ...] | tuple[NoteEvent, ...],
-) -> float:
-    """Bass avoids doubling the melody pitch-class."""
-    by_bar: dict[int, list] = {}
-    for n in notes:
-        bar = int(n.onset_beats // 4)
-        by_bar.setdefault(bar, []).append(n)
-    if not by_bar:
-        return 0.0
-    independent = 0
-    total = 0
-    for bar_notes in by_bar.values():
-        lows = [n for n in bar_notes if n.pitch < 60]
-        highs = [n for n in bar_notes if n.pitch >= 60]
-        if not lows or not highs:
-            continue
-        total += 1
-        bass_pcs = {n.pitch % 12 for n in lows}
-        melody_pcs = {n.pitch % 12 for n in highs}
-        if bass_pcs.isdisjoint(melody_pcs):
-            independent += 1
-    return independent / total if total else 0.0
-
-
-def _counterpoint_score(
-    notes: tuple[ScoreNote, ...] | tuple[NoteEvent, ...],
-) -> float:
-    """No parallel fifths/octaves; non-chord tones resolve stepwise."""
-    ordered = sorted(notes, key=lambda n: (n.onset_beats, n.pitch))
-    if len(ordered) < 4:
-        return 0.0
-    # Parallel check on outer voices per onset.
-    by_onset: dict[float, list[int]] = {}
-    for n in ordered:
-        by_onset.setdefault(round(n.onset_beats, 3), []).append(n.pitch)
-    onsets = sorted(by_onset)
-    parallels = 0
-    checks = 0
-    for first, second in itertools.pairwise(onsets):
-        low_a, high_a = min(by_onset[first]), max(by_onset[first])
-        low_b, high_b = min(by_onset[second]), max(by_onset[second])
-        interval_a = (high_a - low_a) % 12
-        interval_b = (high_b - low_b) % 12
-        if interval_a in (0, 7) and interval_b in (0, 7):
-            checks += 1
-            # Parallel if both outer voices move in the same direction.
-            move_low = low_b - low_a
-            move_high = high_b - high_a
-            if move_low != 0 and move_high != 0 and (move_low > 0) == (move_high > 0):
-                parallels += 1
-    if checks == 0:
-        return 1.0
-    return max(0.0, 1.0 - parallels / checks)
-
-
-def _tempo_smoothness(tempo_map: TempoMap | None) -> float:
-    if tempo_map is None or tempo_map.is_constant():
-        return 0.5
-    bpms = [bpm for _, bpm in tempo_map.points]
-    diffs = [abs(b - a) for a, b in itertools.pairwise(bpms)]
-    if not diffs:
-        return 1.0
-    mean_bpm = sum(bpms) / len(bpms)
-    worst = max(diffs) / max(1e-6, mean_bpm)
-    return max(0.0, 1.0 - worst * 5.0)
-
-
-def _dynamic_shape(events: tuple[NoteEvent, ...]) -> float:
-    if not events:
-        return 0.0
-    velocities = [e.velocity for e in events]
-    span = max(velocities) - min(velocities)
-    return min(1.0, span / 30.0)
-
-
-def _pedal_clarity(
-    pedal_points: tuple[PedalPoint, ...] | None,
-    form: tuple[tuple[str, int], ...] | None,
-    beats_per_bar: int,
-) -> float:
-    if not pedal_points or not form:
-        return 0.0
-    # Changes on bar lines (or half-beats in fast flutter) count as clear.
-    aligned = 0
-    for point in pedal_points:
-        beat_pos = point.onset_beats % 1.0
-        bar_pos = point.onset_beats % beats_per_bar
-        if (
-            min(bar_pos, beats_per_bar - bar_pos) < 0.01
-            or min(beat_pos, 1.0 - beat_pos) < 0.01
-        ):
-            aligned += 1
-    return aligned / len(pedal_points)
-
-
-def _anti_repetition(events: tuple[NoteEvent, ...]) -> float:
-    line = _melody_line(events)
-    bigrams = _bigrams(line)
-    return _loop_penalty(bigrams)
-
-
-def _grid_quantization(events: tuple[NoteEvent, ...]) -> float:
-    if not events:
-        return 0.0
-    quantized = sum(
-        1
-        for e in events
-        if abs(e.onset_beats * 2.0 - round(e.onset_beats * 2.0)) < 1e-9
-    )
-    return quantized / len(events)
-
-
-def _flat_velocity(events: tuple[NoteEvent, ...]) -> float:
-    if not events:
-        return 0.0
-    velocities = [e.velocity for e in events]
-    if max(velocities) == min(velocities):
-        return 1.0
-    import statistics
-
-    stdev = statistics.pstdev(velocities)
-    return 1.0 if stdev < 2.0 else 0.0
 
 
 def sample_latents(rng: np.random.Generator) -> GlobalLatent:
@@ -850,12 +521,6 @@ def render_piece(
     # after the score so the score stays fixed. Timing lives in the tempo
     # map plus small beat offsets so MIDI and audio agree; dynamics voice
     # the fixed score hierarchically; pedal follows harmony, not sections.
-    from scherzo.perform import (
-        apply_dynamics_and_articulation,
-        apply_timing,
-        build_pedal_points,
-    )
-
     pianist_seed = int(rng.integers(0, 2**63))
     pianist_rng = np.random.default_rng(pianist_seed)
     timed_events, tempo_map = apply_timing(
@@ -889,29 +554,8 @@ def render_piece(
     )
 
 
-def _split_render_streams(
-    rng: np.random.Generator,
-) -> tuple[np.random.Generator, np.random.Generator]:
-    """Split one render stream into composer then pianist sub-streams."""
-    composer_seed = int(rng.integers(0, 2**63))
-    pianist_seed = int(rng.integers(0, 2**63))
-    return (np.random.default_rng(composer_seed), np.random.default_rng(pianist_seed))
-
-
 def _voice_for_pitch(pitch: int) -> Voice:
     return "RH" if pitch >= 60 else "LH"
-
-
-def _phrase_for_onset(
-    onset_beats: float, form: tuple[tuple[str, int], ...], beats_per_bar: int
-) -> str:
-    cursor = 0.0
-    for name, bars in form:
-        end = cursor + bars * beats_per_bar
-        if onset_beats < end:
-            return name
-        cursor = end
-    return form[-1][0] if form else ""
 
 
 def _score_notes_from_events(
@@ -923,13 +567,9 @@ def _score_notes_from_events(
     """Voice the flat event list: hand by register, phrase by form, cadence-aware."""
     notes: list[ScoreNote] = []
     # Phrase spans for cadence detection (last bar of each phrase).
-    spans: list[tuple[float, float, str]] = []
-    cursor = 0.0
-    for name, bars in form:
-        spans.append((cursor, cursor + bars * beats_per_bar, name))
-        cursor += bars * beats_per_bar
+    spans = phrase_spans(form, beats_per_bar)
     for event in events:
-        phrase = _phrase_for_onset(event.onset_beats, form, beats_per_bar)
+        phrase = phrase_for_onset(event.onset_beats, form, beats_per_bar)
         bar = int(event.onset_beats // beats_per_bar)
         is_last_bar = any(
             start <= event.onset_beats < end
@@ -1274,21 +914,6 @@ def _chord_voicing(
     return voices[:3]
 
 
-_CADENCE_DEGREES = {
-    "recall": 4,
-    "doodle": 4,
-    "contrast": 5,
-    "develop": 4,
-    "return": 0,
-    "coda": 0,
-    "bridge": 4,
-}
-
-
-def _cadence_degree(section: str) -> int:
-    return _CADENCE_DEGREES.get(section, 4)
-
-
 def _phrase_arch(position: float) -> float:
     return math.sin(math.pi * min(1.0, max(0.0, position)))
 
@@ -1334,30 +959,18 @@ def _render_left_hand(
         low, third, fifth = _chord_voicing(tonic, scale, degree, prev)
         prev = low
         vel = int(min(110, max(20, base_velocity - 12 + rng.uniform(-4, 4))))
-        if texture == "alberti":
+        if texture in ("alberti", "flowing"):
+            fourth = third if texture == "alberti" else low + 12
+            duration = 0.45 if texture == "alberti" else 0.6
             pattern = itertools.islice(
-                itertools.cycle([low, third, fifth, third]), beats_per_bar * 2
+                itertools.cycle([low, third, fifth, fourth]), beats_per_bar * 2
             )
             for eighth, pitch in enumerate(pattern):
                 events.append(
                     NoteEvent(
                         pitch=pitch,
                         onset_beats=bar * beats_per_bar + eighth * 0.5,
-                        duration_beats=0.45,
-                        velocity=vel,
-                        sustain=True,
-                    )
-                )
-        elif texture == "flowing":
-            pattern = itertools.islice(
-                itertools.cycle([low, third, fifth, low + 12]), beats_per_bar * 2
-            )
-            for eighth, pitch in enumerate(pattern):
-                events.append(
-                    NoteEvent(
-                        pitch=pitch,
-                        onset_beats=bar * beats_per_bar + eighth * 0.5,
-                        duration_beats=0.6,
+                        duration_beats=duration,
                         velocity=vel,
                         sustain=True,
                     )
@@ -1586,6 +1199,23 @@ def _render_contrast(
     return sorted(events, key=lambda e: (e.onset_beats, e.pitch))
 
 
+def _sequence_variant(
+    motto: list[NoteEvent],
+    variant: int,
+    seq_step: int,
+    tonic: int,
+    scale: tuple[int, ...],
+) -> list[NoteEvent]:
+    """Shared motto rotation: transpose, inversion, retrograde (develop + return)."""
+    if variant == 1:
+        return _transpose_motto(
+            _invert_motto(motto, tonic, scale), seq_step, tonic, scale
+        )
+    if variant == 2:
+        return _transpose_motto(_retrograde_motto(motto), seq_step, tonic, scale)
+    return _transpose_motto(motto, seq_step, tonic, scale)
+
+
 def _render_develop(
     melody: list[NoteEvent],
     params: RealizedParams,
@@ -1615,18 +1245,9 @@ def _render_develop(
     seq_step = 0
     slot = 0
     while cursor < params.develop_bars * beats_per_bar - beats_per_bar:
-        if slot % 5 == 0:
-            transformed = _transpose_motto(motto, seq_step, params.tonic, scale)
-        elif slot % 5 == 1:
-            transformed = _transpose_motto(
-                _invert_motto(motto, params.tonic, scale),
-                seq_step,
-                params.tonic,
-                scale,
-            )
-        elif slot % 5 == 2:
-            transformed = _transpose_motto(
-                _retrograde_motto(motto), seq_step, params.tonic, scale
+        if slot % 5 <= 2:
+            transformed = _sequence_variant(
+                motto, slot % 5, seq_step, params.tonic, scale
             )
         elif slot % 5 == 3:
             head = _fragment_motto(motto, 2)
@@ -1694,19 +1315,7 @@ def _render_return(
     seq_step = 1
     slot = 0
     while cursor < middle_end - 1e-9:
-        if slot % 3 == 0:
-            transformed = _transpose_motto(motto, seq_step, params.tonic, scale)
-        elif slot % 3 == 1:
-            transformed = _transpose_motto(
-                _invert_motto(motto, params.tonic, scale),
-                seq_step,
-                params.tonic,
-                scale,
-            )
-        else:
-            transformed = _transpose_motto(
-                _retrograde_motto(motto), seq_step, params.tonic, scale
-            )
+        transformed = _sequence_variant(motto, slot % 3, seq_step, params.tonic, scale)
         for note in transformed:
             onset = cursor + note.onset_beats
             if onset >= middle_end:
@@ -1874,179 +1483,3 @@ def _render_bridge(
             )
         )
     return sorted(events, key=lambda e: (e.onset_beats, e.pitch))
-
-
-def _max_pitch_per_onset(events: tuple[NoteEvent, ...]) -> list[int]:
-    by_onset: dict[float, int] = {}
-    for event in events:
-        by_onset[event.onset_beats] = max(
-            event.pitch, by_onset.get(event.onset_beats, 0)
-        )
-    return [by_onset[onset] for onset in sorted(by_onset)]
-
-
-def _melody_line(events: tuple[NoteEvent, ...]) -> list[int]:
-    """Melody estimate: sustained seed-register voices, max pitch per onset."""
-    filtered = tuple(
-        event for event in events if event.sustain and event.pitch >= _MELODY_MIN_PITCH
-    )
-    return _max_pitch_per_onset(filtered)
-
-
-def _bigrams(line: list[int]) -> list[tuple[int, int]]:
-    steps = [b - a for a, b in itertools.pairwise(line)]
-    return list(itertools.pairwise(steps))
-
-
-def _loop_penalty(piece_bigrams: list[tuple[int, int]]) -> float:
-    """Penalize long exact runs of the same interval-bigram."""
-    if len(piece_bigrams) < 4:
-        return 0.0
-    max_run, run = 1, 1
-    for prev, cur in itertools.pairwise(piece_bigrams):
-        run = run + 1 if cur == prev else 1
-        max_run = max(max_run, run)
-    if max_run < 4:
-        return 0.0
-    return min(0.9, 0.2 * (max_run - 3))
-
-
-def _motivic_score(events: tuple[NoteEvent, ...], seed: SeedTheme) -> float:
-    seed_bigrams = set(_bigrams([note.pitch for note in seed.notes]))
-    piece_bigrams = _bigrams(_melody_line(events))
-    if not piece_bigrams or not seed_bigrams:
-        return 0.0
-    piece_types = set(piece_bigrams)
-    shared = piece_types & seed_bigrams
-    if not shared:
-        return 0.0
-    precision = len(shared) / len(piece_types)
-    recall = len(shared) / len(seed_bigrams)
-    f1 = 2 * precision * recall / (precision + recall)
-    count = len(piece_types)
-    if count <= _MOTIVIC_MIN_TYPES:
-        diversity = 0.0
-    elif count >= _MOTIVIC_FULL_TYPES:
-        diversity = 1.0
-    else:
-        diversity = (count - _MOTIVIC_MIN_TYPES) / (
-            _MOTIVIC_FULL_TYPES - _MOTIVIC_MIN_TYPES
-        )
-    return f1 * diversity * (1.0 - _loop_penalty(piece_bigrams))
-
-
-def _normalize_values(values: list[float]) -> list[float]:
-    """Min-max to [0, 1]; flat input maps to the middle so it carries no shape."""
-    low, high = min(values), max(values)
-    if high <= low:
-        return [0.5] * len(values)
-    return [(value - low) / (high - low) for value in values]
-
-
-def _arc_score(events: tuple[NoteEvent, ...], beats_per_bar: int) -> float:
-    if not events:
-        return 0.0
-    span = max(event.onset_beats for event in events) + beats_per_bar
-    windows = 8
-    counts = [0] * windows
-    pitch_sums = [0.0] * windows
-    velocity_sums = [0.0] * windows
-    for event in events:
-        window = min(windows - 1, int(event.onset_beats / span * windows))
-        counts[window] += 1
-        pitch_sums[window] += event.pitch
-        velocity_sums[window] += event.velocity
-    total = sum(counts)
-    mean_pitch = sum(pitch_sums) / total if total else 60.0
-    mean_velocity = sum(velocity_sums) / total if total else 80.0
-    pitch_means = [
-        pitch_sums[w] / counts[w] if counts[w] else mean_pitch for w in range(windows)
-    ]
-    velocity_means = [
-        velocity_sums[w] / counts[w] if counts[w] else mean_velocity
-        for w in range(windows)
-    ]
-
-    density = _normalize_values([float(count) for count in counts])
-    pitch = _normalize_values(pitch_means)
-    velocity = _normalize_values(velocity_means)
-    energy = [
-        _ARC_DENSITY_WEIGHT * d + _ARC_PITCH_WEIGHT * p + _ARC_VELOCITY_WEIGHT * v
-        for d, p, v in zip(density, pitch, velocity, strict=True)
-    ]
-    mean_energy = sum(energy) / windows
-    mean_template = sum(_ARCH_TEMPLATE) / windows
-    covariance = sum(
-        (value - mean_energy) * (target - mean_template)
-        for value, target in zip(energy, _ARCH_TEMPLATE, strict=True)
-    )
-    variance = sum((value - mean_energy) ** 2 for value in energy)
-    template_variance = sum((target - mean_template) ** 2 for target in _ARCH_TEMPLATE)
-    if variance <= 0.0 or template_variance <= 0.0:
-        return 0.0
-    correlation = covariance / math.sqrt(variance * template_variance)
-    return max(0.0, correlation) * (max(energy) - min(energy))
-
-
-def _voice_score(events: tuple[NoteEvent, ...]) -> float:
-    """Band-pass on motion: drones and jumps score below stepwise song."""
-    line = _melody_line(events)
-    if len(line) < 2:
-        return 0.0
-    steps = [abs(b - a) for a, b in itertools.pairwise(line)]
-    mean_step = sum(steps) / len(steps)
-    if mean_step < 0.5:
-        base = 0.5 * (mean_step / 0.5)
-    elif mean_step < 2.0:
-        base = 0.5 + 0.5 * (mean_step - 0.5) / 1.5
-    elif mean_step < 4.0:
-        base = 1.0 - 0.2 * (mean_step - 2.0) / 2.0
-    elif mean_step < 6.0:
-        base = 0.8 - 0.3 * (mean_step - 4.0) / 2.0
-    else:
-        base = max(0.0, 0.5 - 0.1 * (mean_step - 6.0))
-    leaps = sum(1 for step in steps if step > 12)
-    return max(0.0, base - leaps / len(steps))
-
-
-def _playability_penalty(
-    events: tuple[NoteEvent, ...],
-    score_notes: tuple[ScoreNote, ...] | None = None,
-) -> float:
-    out_of_range = sum(
-        1 for event in events if event.pitch < _PIANO_LO or event.pitch > _PIANO_HI
-    )
-
-    # Per-hand proxy: voice from the score when available, else register split.
-    def hand_for(event: NoteEvent) -> str:
-        if score_notes is not None:
-            for score in score_notes:
-                if (
-                    score.pitch == event.pitch
-                    and abs(score.onset_beats - event.onset_beats) < 0.06
-                ):
-                    return score.voice
-        return "RH" if event.pitch >= 60 else "LH"
-
-    by_onset: dict[float, list[NoteEvent]] = {}
-    for event in events:
-        by_onset.setdefault(round(event.onset_beats, 3), []).append(event)
-    unplayable = 0
-    for onset_group in by_onset.values():
-        for hand in ("RH", "LH"):
-            hand_notes = [e for e in onset_group if hand_for(e) == hand]
-            if len(hand_notes) > 5:
-                unplayable += 1
-            if hand_notes:
-                span = max(e.pitch for e in hand_notes) - min(
-                    e.pitch for e in hand_notes
-                )
-                if span > 12 and len(hand_notes) > 1:
-                    unplayable += 1
-        rh = [e for e in onset_group if hand_for(e) == "RH"]
-        lh = [e for e in onset_group if hand_for(e) == "LH"]
-        if rh and lh:
-            rh_span = max(e.pitch for e in rh) - min(e.pitch for e in rh)
-            if rh_span >= 12 and len(lh) >= 3:
-                unplayable += 1
-    return 0.05 * out_of_range + 0.10 * unplayable

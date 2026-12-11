@@ -10,6 +10,14 @@ flat-side keys tend to arrive with soft dynamics — and a greedy hill-climb
 over params plus render seed scores each proposal for motivic kinship,
 tension arc, and stepwise voice-leading, keeping the best.
 
+One `seed` drives a composer then a pianist. The composer writes a fixed
+voiced score — every note carrying its hand (`RH`/`LH`), phrase, and harmonic
+degree, with motto development, functional cadences and modulation, elastic
+form, and two-hand playability. The pianist shapes that score into a
+performance: phrase-arch rubato and ritenuto in a beat-to-bpm tempo map,
+hierarchical dynamics and touch, and harmony-synced pedal. MIDI carries the
+tempo map and pedal points; audio warps to the same map, so both agree.
+
 ## Quickstart
 
 ```sh

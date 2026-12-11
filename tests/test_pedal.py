@@ -3,7 +3,7 @@ from pathlib import Path
 import numpy as np
 
 from scherzo.compose import compose
-from scherzo.perform import phrase_spans
+from scherzo.score import phrase_spans
 from scherzo.seed import load_seed_theme
 
 FIXTURE = Path(__file__).parent / "fixtures" / "lullaby.mid"

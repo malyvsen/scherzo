@@ -11,24 +11,19 @@ import math
 
 import numpy as np
 
-from scherzo.compose import NoteEvent, PedalPoint, ScoreNote, TempoMap
+from scherzo.score import (
+    NoteEvent,
+    PedalPoint,
+    ScoreNote,
+    TempoMap,
+    phrase_spans,
+    span_index,
+)
 
 _MELODY_SPLIT = 60
 _LEAD_MS_LO, _LEAD_MS_HI = 10.0, 30.0
 _SPREAD_MS_LO, _SPREAD_MS_HI = 25.0, 40.0
 _SMOOTH_MS_STD = 8.0
-
-
-def phrase_spans(
-    form: tuple[tuple[str, int], ...], beats_per_bar: int
-) -> list[tuple[float, float, str]]:
-    spans: list[tuple[float, float, str]] = []
-    cursor = 0.0
-    for name, bars in form:
-        end = cursor + bars * beats_per_bar
-        spans.append((cursor, end, name))
-        cursor = end
-    return spans
 
 
 def build_tempo_map(
@@ -47,7 +42,7 @@ def build_tempo_map(
     smooth = _smooth_series(raw)
     points: list[tuple[float, float]] = []
     for beat in range(total_beats + 1):
-        span_idx = _span_index(spans, float(beat))
+        span_idx = span_index(spans, float(beat))
         start, end, name = spans[span_idx]
         length = max(1e-6, end - start)
         position = min(1.0, max(0.0, (beat - start) / length))
@@ -148,7 +143,7 @@ def apply_dynamics_and_articulation(
     }
     shaped: list[NoteEvent] = []
     for event in events:
-        span_idx = _span_index(spans, event.onset_beats)
+        span_idx = span_index(spans, event.onset_beats)
         start, end, name = spans[span_idx] if spans else (0.0, 1.0, "")
         length = max(1e-6, end - start)
         position = min(1.0, max(0.0, (event.onset_beats - start) / length))
@@ -204,13 +199,6 @@ def _interpolated_control(
     weight = position - left
     left = max(0, min(count - 1, left))
     return float((1.0 - weight) * controls[left] + weight * controls[right])
-
-
-def _span_index(spans: list[tuple[float, float, str]], beat: float) -> int:
-    for idx, (start, end, _) in enumerate(spans):
-        if beat < end or idx == len(spans) - 1:
-            return idx
-    return len(spans) - 1
 
 
 _FAST_PEDAL_PHRASES = ("develop", "contrast")

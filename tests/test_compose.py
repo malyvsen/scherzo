@@ -10,10 +10,8 @@ import pytest
 import scherzo.compose as compose_mod
 from scherzo.compose import (
     GlobalLatent,
-    NoteEvent,
     Piece,
     RealizedParams,
-    ScoreNote,
     _render_contrast,
     _render_develop,
     _render_doodle,
@@ -23,9 +21,10 @@ from scherzo.compose import (
     realize,
     render_piece,
     sample_latents,
-    score_breakdown,
     write_midi,
 )
+from scherzo.critics import score_breakdown
+from scherzo.score import NoteEvent, ScoreNote, TempoMap
 from scherzo.seed import SeedNote, SeedTheme, load_seed_theme
 
 FIXTURE = Path(__file__).parent / "fixtures" / "lullaby.mid"
@@ -630,8 +629,6 @@ def test_smooth_playability_penalty() -> None:
 
 
 def test_constant_tempo_map_is_midi_byte_identical(tmp_path: Path) -> None:
-    from scherzo.compose import TempoMap
-
     theme = load_seed_theme(FIXTURE)
     piece = compose(theme, seed=11)
     assert piece.tempo_map is not None
@@ -669,10 +666,10 @@ def test_score_notes_carry_phrase_and_degree() -> None:
         assert score_note.voice == ("RH" if score_note.pitch >= 60 else "LH")
 
 
-def test_split_streams_are_deterministic_single_seed() -> None:
-    from scherzo.compose import _split_render_streams
-
-    first_a, second_a = _split_render_streams(np.random.default_rng(99))
-    first_b, second_b = _split_render_streams(np.random.default_rng(99))
-    assert first_a.integers(0, 2**63) == first_b.integers(0, 2**63)
-    assert second_a.integers(0, 2**63) == second_b.integers(0, 2**63)
+def test_single_seed_drives_composer_then_pianist_deterministically() -> None:
+    theme = load_seed_theme(FIXTURE)
+    first, second = compose(theme, seed=99), compose(theme, seed=99)
+    assert first.events == second.events
+    assert first.score_notes == second.score_notes
+    assert first.tempo_map == second.tempo_map
+    assert first.pedal_points == second.pedal_points

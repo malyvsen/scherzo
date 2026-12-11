@@ -4,8 +4,8 @@ import numpy as np
 import pytest
 import soundfile as sf
 
-from scherzo.compose import NoteEvent
 from scherzo.render import NumpySampler, write_audio
+from scherzo.score import NoteEvent
 
 SR = 22050
 
@@ -165,7 +165,7 @@ def test_render_progress_callback_reports_per_note() -> None:
 
 
 def test_constant_tempo_map_audio_identical() -> None:
-    from scherzo.compose import TempoMap
+    from scherzo.score import TempoMap
 
     events = (
         NoteEvent(pitch=60, onset_beats=0.0, duration_beats=1.0, velocity=80),

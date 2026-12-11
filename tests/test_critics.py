@@ -1,7 +1,9 @@
 from dataclasses import replace
 from pathlib import Path
 
-from scherzo.compose import NoteEvent, compose, score_breakdown
+from scherzo.compose import compose
+from scherzo.critics import score_breakdown
+from scherzo.score import NoteEvent
 from scherzo.seed import load_seed_theme
 
 FIXTURE = Path(__file__).parent / "fixtures" / "lullaby.mid"

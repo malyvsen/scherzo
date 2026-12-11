@@ -2,8 +2,9 @@ from pathlib import Path
 
 import numpy as np
 
-from scherzo.compose import NoteEvent, compose
+from scherzo.compose import compose
 from scherzo.perform import apply_timing, build_tempo_map
+from scherzo.score import NoteEvent
 from scherzo.seed import load_seed_theme
 
 FIXTURE = Path(__file__).parent / "fixtures" / "lullaby.mid"
@@ -157,7 +158,7 @@ def test_dynamic_range_wider_but_peak_guarded() -> None:
 
 
 def test_articulation_legato_vs_detached() -> None:
-    from scherzo.perform import phrase_spans
+    from scherzo.score import phrase_spans
 
     theme = load_seed_theme(FIXTURE)
     piece = compose(theme, seed=11)
