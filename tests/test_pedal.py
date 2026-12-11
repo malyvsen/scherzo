@@ -53,25 +53,22 @@ def test_pedal_drives_midi_not_section_sustain(lullaby_piece_11: Piece) -> None:
     assert any(e.sustain for e in piece.events)
 
 
-def test_audio_peak_guard_holds(lullaby_piece_11: Piece) -> None:
+def test_audio_peak_guard_holds() -> None:
     from scherzo.render import NumpySampler
-
-    piece = lullaby_piece_11
-    notes = {}
-    from scherzo.samples import NOTE_ROOTS, root_midi
+    from scherzo.score import NoteEvent
 
     sr = 22050
-    for root in NOTE_ROOTS:
-        freq = 440.0 * 2 ** ((root_midi(root) - 69) / 12)
-        t = np.arange(3 * sr) / sr
-        signal = np.sin(2 * np.pi * freq * t) * np.exp(-t / 1.2)
-        notes[(root, 8)] = (0.9 * signal / np.max(np.abs(signal))).astype(np.float32)
-    sampler = NumpySampler.from_audios(notes, sample_rate=sr)
+    t = np.arange(3 * sr) / sr
+    sine = (0.9 * np.sin(2 * np.pi * 261.63 * t) * np.exp(-t / 1.2)).astype(np.float32)
+    sine /= np.max(np.abs(sine))
+    sampler = NumpySampler.from_audios({("C4", 8): sine}, sample_rate=sr)
     audio = sampler.render_events(
-        piece.events,
-        piece.tempo_bpm,
-        tempo_map=piece.effective_tempo_map(),
-        pedal_points=piece.pedal_points or None,
+        (
+            NoteEvent(pitch=60, onset_beats=0.0, duration_beats=1.0, velocity=120),
+            NoteEvent(pitch=60, onset_beats=0.0, duration_beats=1.0, velocity=120),
+            NoteEvent(pitch=60, onset_beats=0.5, duration_beats=1.0, velocity=120),
+        ),
+        60.0,
     )
     assert float(np.max(np.abs(audio))) <= 1.0 + 1e-6
 

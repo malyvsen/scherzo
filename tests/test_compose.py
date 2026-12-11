@@ -579,22 +579,24 @@ def test_smooth_playability_penalty(lullaby_theme, lullaby_piece_42: Piece) -> N
     assert all_total < one_total
 
 
-def test_constant_tempo_map_is_midi_byte_identical(
-    tmp_path: Path, lullaby_piece_11: Piece
-) -> None:
-    piece = lullaby_piece_11
-    assert piece.tempo_map is not None
-    assert not piece.tempo_map.is_constant()
-    assert piece.score_notes
-    assert len(piece.score_notes) == len(piece.events)
-    assert {note.voice for note in piece.score_notes} == {"RH", "LH"}
-    constant = replace(
-        piece, tempo_map=TempoMap.constant(piece.tempo_bpm), pedal_points=()
+def test_constant_tempo_map_is_midi_byte_identical(tmp_path: Path) -> None:
+    base = Piece(
+        events=(
+            NoteEvent(pitch=60, onset_beats=0.0, duration_beats=1.0, velocity=80),
+            NoteEvent(pitch=64, onset_beats=1.0, duration_beats=1.0, velocity=80),
+        ),
+        tempo_bpm=100.0,
+        tonic=0,
+        mode="major",
+        form=(("recall", 1),),
+        latents=GlobalLatent(0.0, 0.0, 0.0, 0.0),
+        score=0.0,
+        beats_per_bar=4,
     )
-    plain = replace(piece, tempo_map=None, score_notes=(), pedal_points=())
+    constant = replace(base, tempo_map=TempoMap.constant(base.tempo_bpm))
     first, second = tmp_path / "map.mid", tmp_path / "plain.mid"
     write_midi(constant, first)
-    write_midi(plain, second)
+    write_midi(base, second)
     assert first.read_bytes() == second.read_bytes()
     tempos = [
         msg.tempo

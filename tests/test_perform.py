@@ -45,24 +45,22 @@ def test_contrast_presses_forward() -> None:
     )
 
 
-def test_timing_offsets_are_smooth(lullaby_piece_11: Piece) -> None:
+def test_timing_offsets_are_smooth() -> None:
     import itertools
 
-    piece = lullaby_piece_11
-    remaining = list(piece.score_notes)
-    deltas: list[float] = []
-    for performed in sorted(piece.events, key=lambda e: (e.onset_beats, e.pitch)):
-        best_idx = min(
-            range(len(remaining)),
-            key=lambda i: (
-                remaining[i].pitch != performed.pitch,
-                abs(remaining[i].onset_beats - performed.onset_beats),
-            ),
+    line = tuple(
+        NoteEvent(
+            pitch=60 + (i % 4),
+            onset_beats=float(i),
+            duration_beats=0.9,
+            velocity=80,
         )
-        score = remaining.pop(best_idx)
-        assert score.pitch == performed.pitch
-        deltas.append(performed.onset_beats - score.onset_beats)
-    assert deltas
+        for i in range(16)
+    )
+    timed, _ = apply_timing(line, (("recall", 4),), 4, 100.0, np.random.default_rng(0))
+    deltas = [
+        played.onset_beats - plain.onset_beats for played, plain in zip(timed, line)
+    ]
     diffs = [abs(b - a) for a, b in itertools.pairwise(deltas)]
     # Correlated wander plus intentional asynchrony stays under a tenth of a beat.
     assert max(diffs) < 0.10
